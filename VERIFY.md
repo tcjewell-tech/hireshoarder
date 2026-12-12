@@ -21,6 +21,10 @@ Environment: Windows 10, Node 26.13.0, npm 12.2.3, Rust 1.98.1 (stable, MSVC).
 | `cargo test` | `src-tauri/` | exit 0. 1 passed (`tests::greet_includes_name`) |
 | `node scripts/bundle-review.mjs --out <temp file>` | repo root | exit 0. 29 files bundled, "Secret/PII warnings: 0". Temp file deleted afterwards |
 
+### [verified] CI
+
+GitHub Actions run for commit `07630ab` on `main` (2026-12-12, `windows-latest`): completed with `success`. Every step passed: `npm ci` from a clean checkout on the current Node LTS, `npm run lint`, `npm test`, `npm run build`, `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test`. The action versions in the workflow all resolved.
+
 ### [verified] behaviour
 
 - `npm run tauri dev` compiled and opened a window titled "HiResHoard" that was responding. The process was then stopped.
@@ -34,14 +38,11 @@ Environment: Windows 10, Node 26.13.0, npm 12.2.3, Rust 1.98.1 (stable, MSVC).
 
 - The four test packages are the only dependencies added to the template (read from `package.json`; no Rust crates added).
 - The CI workflow runs the same seven commands as the table above (read from `.github/workflows/ci.yml`).
-- The action versions in the workflow (`actions/checkout@v7`, `actions/setup-node@v6`, `dtolnay/rust-toolchain@stable`, `swatinem/rust-cache@v2`) are taken from the Tauri documentation.
 - Color contrast of the token pairs is adequate (judged by eye, not measured).
 
 ## Never tested
 
-- GitHub Actions: the workflow has never run. CI is not green until the first push shows it.
-- `npm ci` from a clean clone.
-- CI uses the current Node LTS; local checks ran on Node 26.
+- The CI workflow on a pull request (only the push trigger has run).
 - `npm run tauri build` (the release build and installer).
 - Light mode rendering.
 - How the screen looks inside the real app window (only that it opened).
