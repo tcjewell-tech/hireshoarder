@@ -16,6 +16,9 @@ const MAX_REDIRECTS: usize = 10;
 pub struct Fetched {
     /// Final URL after redirects.
     pub url: Url,
+    /// Whether the server that answered sits on this PC or the local network, judged by the
+    /// address the connection was actually made to (not by a lookup done beforehand).
+    pub from_local_network: bool,
     pub content_type: Option<String>,
     pub bytes: Vec<u8>,
 }
@@ -118,6 +121,9 @@ impl Http {
             return Err(too_large());
         }
         let final_url = response.url().clone();
+        let from_local_network = response
+            .remote_addr()
+            .is_some_and(|addr| is_private_ip(addr.ip()));
         let content_type = response
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
@@ -138,6 +144,7 @@ impl Http {
         }
         Ok(Fetched {
             url: final_url,
+            from_local_network,
             content_type,
             bytes,
         })

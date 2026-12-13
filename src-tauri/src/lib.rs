@@ -44,7 +44,8 @@ async fn scan_page(
         scrape::extract_image_urls(&String::from_utf8_lossy(&page.bytes), &page.url)
     };
     // Images may come from the local network only if the page itself did.
-    cache.start_scan(local, &urls);
+    // That is judged by the server the page was really fetched from, after any redirects.
+    cache.start_scan(page.from_local_network, &urls);
     Ok(urls)
 }
 
