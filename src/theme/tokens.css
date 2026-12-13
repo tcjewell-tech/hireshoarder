@@ -82,6 +82,22 @@ p {
   font-variant-numeric: tabular-nums;
 }
 
+.input {
+  flex: 1;
+  min-width: 0;
+  padding: var(--space-2) var(--space-3);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+}
+
+.input:focus-visible {
+  outline: var(--focus-width) solid var(--color-focus);
+  outline-offset: var(--focus-width);
+}
+
 .btn {
   padding: var(--space-2) var(--space-4);
   border: var(--border-width) solid transparent;

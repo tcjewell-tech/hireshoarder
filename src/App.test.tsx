@@ -28,6 +28,29 @@ test("choosing a folder shows it and remembers it", async () => {
   expect(localStorage.getItem("outputFolder")).toBe("D:\\Pictures\\Hoard");
 });
 
+test("scanning a page reports how many images were found", async () => {
+  invoke.mockResolvedValue(["https://example.com/a.jpg", "https://example.com/b.png"]);
+  render(<App />);
+
+  fireEvent.change(screen.getByLabelText("Web page address"), {
+    target: { value: "example.com/gallery" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Scan page" }));
+
+  expect(await screen.findByRole("status")).toHaveTextContent("Found 2 images.");
+  expect(invoke).toHaveBeenCalledWith("scan_page", { url: "example.com/gallery" });
+});
+
+test("a failed scan shows the error", async () => {
+  invoke.mockRejectedValue("Could not load https://example.com/: could not connect");
+  render(<App />);
+
+  fireEvent.change(screen.getByLabelText("Web page address"), { target: { value: "example.com" } });
+  fireEvent.click(screen.getByRole("button", { name: "Scan page" }));
+
+  expect(await screen.findByRole("alert")).toHaveTextContent("could not connect");
+});
+
 test("cancelling the picker keeps the current folder", async () => {
   localStorage.setItem("outputFolder", "D:\\Old");
   invoke.mockResolvedValue(null);
