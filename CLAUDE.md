@@ -28,6 +28,20 @@ Rust, from `src-tauri/` (run `npm run build` first: Tauri needs `dist/` to compi
 
 All seven checks must pass before a commit. CI runs the same seven.
 
+One extra test needs the internet and is skipped by default. Run it by hand after touching `net.rs`, `scrape.rs` or the save path: `cargo test -- --ignored --nocapture`.
+
+## Where things live
+
+| File | Job |
+|---|---|
+| `src-tauri/src/lib.rs` | Tauri commands: `pick_output_folder`, `scan_page`, `load_image`, `thumbnail`, `save_images` |
+| `src-tauri/src/net.rs` | All HTTP: URL checks, size caps, local-network block |
+| `src-tauri/src/scrape.rs` | Pure: image URLs out of HTML |
+| `src-tauri/src/images.rs` | Pure: detect, decode, preview, convert; the in-memory image cache |
+| `src-tauri/src/output.rs` | Safe file names and collision-safe writes |
+| `src/App.tsx`, `src/ImageBrowser.tsx` | The one screen and its grid/list |
+| `src/format.ts` | Pure display helpers |
+
 ## Architecture rule: side effects live in Rust
 
 These happen only in `src-tauri/src/`, exposed to the UI as Tauri commands:

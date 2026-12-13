@@ -40,11 +40,47 @@ GitHub Actions run for commit `07630ab` on `main` (2026-12-12, `windows-latest`)
 - The CI workflow runs the same seven commands as the table above (read from `.github/workflows/ci.yml`).
 - Color contrast of the token pairs is adequate (judged by eye, not measured).
 
+## P0 features (2026-12-12)
+
+All four P0 features: output folder and collision-safe writer, page scraper, grid/list selector, WebP/AVIF converter.
+
+### [verified] checks
+
+| Command | Where | Result |
+|---|---|---|
+| `npm run lint` | repo root | exit 0 |
+| `npm test` | repo root | exit 0. 3 test files, 17 tests passed |
+| `npm run build` | repo root | exit 0 |
+| `cargo fmt --check` | `src-tauri/` | exit 0 |
+| `cargo clippy -- -D warnings` | `src-tauri/` | exit 0 |
+| `cargo test` | `src-tauri/` | exit 0. 24 passed, 1 ignored (the live test) |
+| `cargo test -- --ignored` | `src-tauri/` | exit 0. Live test passed: scanned a real Wikipedia article, downloaded and saved images to a temp folder, and a `localhost` image address was refused |
+
+### [verified] in the real app window
+
+The dev build was driven by a script through the WebView2 debugging port (real window, real backend, real network):
+
+- A local test page with one AVIF image: found 1 image, preview shown, saved as `sample.jpg` (a real JPEG).
+- Saving the same image again produced `sample_2.jpg`; the first file was not touched.
+- A direct WebP address: 550 × 368 preview shown, saved as `1.png` (a real PNG) with "PNG" chosen.
+- A real Wikipedia article: 52 images listed largest first, all 52 previews loaded, grid and list views both rendered. A JPEG was saved byte for byte (same size as downloaded).
+- A `file://` address was refused with a clear message.
+- Links that turned out to be web pages (37 on that article) were skipped without being counted as failures.
+
+### [asserted]
+
+- Private-network blocking covers redirects (read from the redirect policy in `net.rs`; only the direct case was run).
+- The 1 GB memory budget stops a hostile page (unit-tested with a small budget, never hit for real).
+- AVIF files with 10-bit or 12-bit colour convert with correct brightness (only an 8-bit file was tested).
+
 ## Never tested
 
+- The P0 features on GitHub Actions (CI last ran before they existed).
 - The CI workflow on a pull request (only the push trigger has run).
-- `npm run tauri build` (the release build and installer).
+- The native "Choose folder" window (the script set the folder directly).
 - Light mode rendering.
-- How the screen looks inside the real app window (only that it opened).
-- Keyboard focus ring and screen-reader output.
+- Keyboard-only use, focus ring and screen-reader output.
+- Pages that need a login, block unknown apps, or build their images with JavaScript.
+- Very large pages (hundreds of images) and very large images.
+- Animated WebP/AVIF, and AVIF with transparency.
 - Linux and macOS.

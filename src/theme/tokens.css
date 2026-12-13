@@ -85,6 +85,7 @@ p {
 /* Dimensions, counts and file sizes: digits line up in columns. */
 .num {
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .input {

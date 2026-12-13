@@ -25,12 +25,15 @@ function backend(answers: Record<string, (args: Record<string, unknown>) => unkn
   });
 }
 
+const NOT_AN_IMAGE = "https://example.com/wiki/File:page.jpg";
+
 function scanAnswers(images: ImageInfo[], broken: string[] = []) {
   return {
-    scan_page: () => [...images.map((image) => image.url), ...broken],
+    scan_page: () => [...images.map((image) => image.url), NOT_AN_IMAGE, ...broken],
     load_image: ({ url }: Record<string, unknown>) => {
+      if (url === NOT_AN_IMAGE) return null;
       const image = images.find((candidate) => candidate.url === url);
-      if (!image) throw "Not an image.";
+      if (!image) throw "Could not load: the site answered 404";
       return image;
     },
     thumbnail: () => new ArrayBuffer(8),
@@ -59,24 +62,24 @@ test("starts with no output folder and no images", () => {
 });
 
 test("choosing a folder shows it and remembers it", async () => {
-  backend({ pick_output_folder: () => "D:\\Pictures\\Hoard" });
+  backend({ pick_output_folder: () => "Pictures/Hoard" });
   render(<App />);
 
   fireEvent.click(screen.getByRole("button", { name: "Choose folder…" }));
 
-  expect(await screen.findByText("D:\\Pictures\\Hoard")).toBeInTheDocument();
-  expect(localStorage.getItem("outputFolder")).toBe("D:\\Pictures\\Hoard");
+  expect(await screen.findByText("Pictures/Hoard")).toBeInTheDocument();
+  expect(localStorage.getItem("outputFolder")).toBe("Pictures/Hoard");
 });
 
 test("cancelling the picker keeps the current folder", async () => {
-  localStorage.setItem("outputFolder", "D:\\Old");
+  localStorage.setItem("outputFolder", "Old/Folder");
   backend({ pick_output_folder: () => null });
   render(<App />);
 
   fireEvent.click(screen.getByRole("button", { name: "Choose folder…" }));
 
   await vi.waitFor(() => expect(invoke).toHaveBeenCalled());
-  expect(screen.getByText("D:\\Old")).toBeInTheDocument();
+  expect(screen.getByText("Old/Folder")).toBeInTheDocument();
 });
 
 test("a scan lists images largest first, hides small ones and counts failures", async () => {
@@ -113,9 +116,9 @@ test("the list view shows the same images in a table", async () => {
 });
 
 test("saves only the selected images into the chosen folder", async () => {
-  localStorage.setItem("outputFolder", "D:\\Hoard");
+  localStorage.setItem("outputFolder", "Hoard");
   const save = vi.fn(({ urls }: Record<string, unknown>) =>
-    (urls as string[]).map((url) => ({ url, path: "D:\\Hoard\\big.jpg", error: null })),
+    (urls as string[]).map((url) => ({ url, path: "Hoard/big.jpg", error: null })),
   );
   backend({ ...scanAnswers([BIG, MEDIUM]), save_images: save });
   render(<App />);
@@ -127,16 +130,34 @@ test("saves only the selected images into the chosen folder", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Save selected" }));
 
   expect(await screen.findByText("Saved 1 file.")).toBeInTheDocument();
-  expect(save).toHaveBeenCalledWith({ urls: [BIG.url], folder: "D:\\Hoard" });
+  expect(save).toHaveBeenCalledWith({ urls: [BIG.url], folder: "Hoard", convertTo: "jpg" });
   expect(screen.getByRole("checkbox", { name: /big\.jpg/ })).not.toBeChecked();
 });
 
+test("the conversion format can be switched to PNG and is remembered", async () => {
+  localStorage.setItem("outputFolder", "Hoard");
+  const save = vi.fn(() => []);
+  backend({ ...scanAnswers([BIG]), save_images: save });
+  render(<App />);
+  scan();
+  await screen.findByText("Found 1 image.");
+
+  fireEvent.change(screen.getByLabelText("Convert WebP and AVIF to"), { target: { value: "png" } });
+  fireEvent.click(screen.getByRole("checkbox", { name: /big\.jpg/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Save selected" }));
+
+  await vi.waitFor(() =>
+    expect(save).toHaveBeenCalledWith({ urls: [BIG.url], folder: "Hoard", convertTo: "png" }),
+  );
+  expect(localStorage.getItem("convertTo")).toBe("png");
+});
+
 test("select all, then a partly failed save reports the failure", async () => {
-  localStorage.setItem("outputFolder", "D:\\Hoard");
+  localStorage.setItem("outputFolder", "Hoard");
   backend({
     ...scanAnswers([BIG, MEDIUM]),
     save_images: () => [
-      { url: BIG.url, path: "D:\\Hoard\\big.jpg", error: null },
+      { url: BIG.url, path: "Hoard/big.jpg", error: null },
       { url: MEDIUM.url, path: null, error: "Could not save: disk full" },
     ],
   });

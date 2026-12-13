@@ -6,6 +6,8 @@ import { plural } from "./format";
 import type { ImageInfo, SaveOutcome } from "./types";
 
 const FOLDER_KEY = "outputFolder";
+const CONVERT_KEY = "convertTo";
+type ConvertTo = "jpg" | "png";
 /** Images whose longest side is below this are treated as icons and thumbnails. */
 const SMALL_IMAGE_PX = 400;
 const PARALLEL_DOWNLOADS = 6;
@@ -30,6 +32,9 @@ function App() {
   const [thumbs, setThumbs] = useState<Record<string, string>>({});
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [hideSmall, setHideSmall] = useState(true);
+  const [convertTo, setConvertTo] = useState<ConvertTo>(() =>
+    localStorage.getItem(CONVERT_KEY) === "png" ? "png" : "jpg",
+  );
   const [saving, setSaving] = useState(false);
   const [saveMessage, setSaveMessage] = useState("");
   // Results of an older scan that finish late must not land in the current one.
@@ -72,12 +77,15 @@ function App() {
       await runPool(urls, PARALLEL_DOWNLOADS, async (url) => {
         let failed = 0;
         try {
-          const info = await invoke<ImageInfo>("load_image", { url });
-          const png = await invoke<ArrayBuffer>("thumbnail", { url });
-          if (!current()) return;
-          const thumb = URL.createObjectURL(new Blob([png], { type: "image/png" }));
-          setImages((prev) => [...prev, info]);
-          setThumbs((prev) => ({ ...prev, [url]: thumb }));
+          // null means the link was not an image after all (often a web page): skipped, not an error.
+          const info = await invoke<ImageInfo | null>("load_image", { url });
+          if (info) {
+            const png = await invoke<ArrayBuffer>("thumbnail", { url });
+            if (!current()) return;
+            const thumb = URL.createObjectURL(new Blob([png], { type: "image/png" }));
+            setImages((prev) => [...prev, info]);
+            setThumbs((prev) => ({ ...prev, [url]: thumb }));
+          }
         } catch {
           failed = 1;
         }
@@ -97,7 +105,7 @@ function App() {
     setSaveMessage("");
     setSaving(true);
     try {
-      const outcomes = await invoke<SaveOutcome[]>("save_images", { urls: toSave, folder });
+      const outcomes = await invoke<SaveOutcome[]>("save_images", { urls: toSave, folder, convertTo });
       const failed = outcomes.filter((outcome) => outcome.error);
       const saved = new Set(outcomes.filter((outcome) => outcome.path).map((outcome) => outcome.url));
       setSelected((prev) => new Set([...prev].filter((url) => !saved.has(url))));
@@ -190,7 +198,22 @@ function App() {
 
           <section className="panel" aria-labelledby="save-heading">
             <h2 id="save-heading">Save</h2>
-            <div className="row">
+            <div className="row toolbar">
+              <label className="check">
+                Convert WebP and AVIF to
+                <select
+                  className="input select"
+                  value={convertTo}
+                  onChange={(event) => {
+                    const next: ConvertTo = event.currentTarget.value === "png" ? "png" : "jpg";
+                    setConvertTo(next);
+                    localStorage.setItem(CONVERT_KEY, next);
+                  }}
+                >
+                  <option value="jpg">JPG</option>
+                  <option value="png">PNG</option>
+                </select>
+              </label>
               <button
                 type="button"
                 className="btn btn-primary"

@@ -24,7 +24,7 @@ Short records of choices that would otherwise surprise a future reader. Newest a
 
 **Decision:** Converting WebP and AVIF images to JPG or PNG ships in the first version.
 **Why:** Those formats are what the web serves and what other tools often cannot open; conversion is the point of the app.
-**Consequence:** Conversion runs in Rust. The crate to use is not chosen yet and needs owner approval when the feature starts.
+**Consequence:** Conversion runs in Rust. Crates and conversion rules: ADR-008 and ADR-011.
 
 ## ADR-005: Auto-renaming rules deferred past v1.0
 
@@ -43,3 +43,27 @@ Short records of choices that would otherwise surprise a future reader. Newest a
 **Decision:** GitHub Actions runs a single job on `windows-latest`: frontend checks, then Rust checks.
 **Why:** The app targets Windows, and Tauri cannot compile until the frontend `dist/` folder exists, so the Rust steps must follow the frontend build. Windows needs no extra system packages.
 **Consequence:** Linux and macOS builds are untested.
+
+## ADR-008: Rust crates for the P0 features
+
+**Decision:** Owner-approved on 2026-12-12: `tauri-plugin-dialog` (folder picker, used from Rust only), `reqwest` (HTTP), `scraper` (HTML parsing), `image` (JPEG, PNG, GIF, WebP, BMP, TIFF only) and `zenavif` (AVIF decoding). The unused template plugin `tauri-plugin-opener` was removed.
+**Why these options:** `reqwest` uses the `native-tls` feature because its default TLS stack needs CMake and NASM to build. `zenavif` is pure Rust; the two alternatives tried or considered (`avif-decode`, and `image`'s `avif-native`) need NASM or a C library installed on every build machine, including CI.
+**Consequence:** A clean checkout builds with only Rust and Node installed. `zenavif` is a young crate (0.1.x); if it misreads real-world AVIF files, the fallback is `avif-decode` plus a NASM install.
+
+## ADR-009: Network rules
+
+**Decision:** Only `http` and `https`. Pages are capped at 10 MB and images at 100 MB. An address the user types may be local (a NAS, a dev server). An image URL found in a public page may not point at this PC or the local network, and a public site may not redirect to a local address.
+**Why:** A web page is untrusted input. Without this, a page could make the app send requests to a router or another device on the home network.
+**Consequence:** Scanning a page on the local network works, including its local images. Known gap: the check and the download look a host name up separately, so a DNS answer that changes in between is not caught.
+
+## ADR-010: Images are held in memory, previews are made in Rust
+
+**Decision:** Each scan downloads its images once into memory (1 GB budget per scan, cleared by the next scan). Rust makes a small PNG preview of each and hands the bytes to the UI.
+**Why:** The UI must not touch the network, so it cannot simply show the remote URL. Downloading once means the saved file is exactly the file that was previewed.
+**Consequence:** A page with more than 1 GB of images stops loading at the budget with a clear message. Moving originals to temp files is the upgrade if that becomes common.
+
+## ADR-011: Conversion rules
+
+**Decision:** Only WebP and AVIF are converted, to JPG (quality 92) or PNG as the user chooses. Every other format is written byte for byte. For JPG, transparent pixels are blended onto white. The saved extension follows the real file format, not the URL.
+**Why:** JPG has no transparency, and re-encoding a JPEG or PNG would lose quality or change the original for no benefit.
+**Consequence:** An animated WebP or AVIF is saved as its first frame only. SVG links are skipped at scan time.

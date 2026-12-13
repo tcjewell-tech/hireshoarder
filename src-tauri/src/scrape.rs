@@ -61,7 +61,9 @@ pub fn best_srcset_candidate(srcset: &str) -> Option<String> {
 
 fn resolve(base: &Url, raw: &str) -> Option<Url> {
     let mut url = base.join(raw.trim()).ok()?;
-    if !matches!(url.scheme(), "http" | "https") {
+    // SVG is vector art (icons, logos), not a photo format this app handles.
+    let is_svg = url.path().to_ascii_lowercase().ends_with(".svg");
+    if !matches!(url.scheme(), "http" | "https") || is_svg {
         return None;
     }
     url.set_fragment(None);
@@ -167,7 +169,8 @@ mod tests {
     fn resolves_relative_urls_and_skips_non_http() {
         let urls = extract(
             r#"<img src="thumb.jpg"><img src="/abs/b.png"><img src="//cdn.example.org/c.webp">
-               <img src="data:image/gif;base64,AAAA"><img src="javascript:void(0)">"#,
+               <img src="data:image/gif;base64,AAAA"><img src="javascript:void(0)">
+               <img src="/static/logo.SVG?v=2">"#,
         );
         assert_eq!(
             urls,

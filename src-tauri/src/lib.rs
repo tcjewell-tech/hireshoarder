@@ -5,7 +5,7 @@ pub mod scrape;
 
 use std::path::Path;
 
-use images::{ImageCache, ImageInfo, LoadedImage};
+use images::{ConvertTo, ImageCache, ImageInfo, LoadedImage};
 use serde::Serialize;
 use tauri::State;
 use tauri_plugin_dialog::DialogExt;
@@ -29,8 +29,16 @@ async fn scan_page(
     cache: State<'_, ImageCache>,
     url: String,
 ) -> Result<Vec<String>, String> {
-    let page = net::fetch(&client, net::parse_http_url(&url)?, net::MAX_PAGE_BYTES).await?;
-    cache.clear();
+    // The user typed this address, so a local one (a NAS, a dev server) is allowed.
+    let page = net::fetch(
+        &client,
+        net::parse_http_url(&url)?,
+        net::MAX_PAGE_BYTES,
+        true,
+    )
+    .await?;
+    // Images may come from the local network only if the page itself did.
+    cache.start_scan(net::is_private(&page.url).await);
     let is_image = page
         .content_type
         .as_deref()
@@ -43,13 +51,18 @@ async fn scan_page(
 }
 
 /// Downloads one image, checks it and keeps it in memory for previewing and saving.
+/// Returns `None` when the address turned out not to be an image (a web page, an unsupported format).
 #[tauri::command]
 async fn load_image(
     client: State<'_, reqwest::Client>,
     cache: State<'_, ImageCache>,
     url: String,
-) -> Result<ImageInfo, String> {
-    let download = net::fetch(&client, net::parse_http_url(&url)?, net::MAX_IMAGE_BYTES).await?;
+) -> Result<Option<ImageInfo>, String> {
+    let target = net::parse_http_url(&url)?;
+    let download = net::fetch(&client, target, net::MAX_IMAGE_BYTES, cache.allow_private()).await?;
+    if !images::is_supported_image(&download.bytes) {
+        return Ok(None);
+    }
     // Decoding is CPU work, so it runs off the async threads.
     let key = url.clone();
     let loaded =
@@ -57,8 +70,8 @@ async fn load_image(
             .await
             .map_err(|_| "Image processing failed.".to_string())??;
     let info = loaded.info.clone();
-    cache.insert(loaded);
-    Ok(info)
+    cache.insert(loaded)?;
+    Ok(Some(info))
 }
 
 /// PNG preview of an image loaded with `load_image`.
@@ -79,16 +92,17 @@ pub struct SaveOutcome {
     pub error: Option<String>,
 }
 
-/// Writes one loaded image into `dir` under a name that does not exist yet.
-pub fn save_image(dir: &Path, image: &LoadedImage) -> Result<String, String> {
-    output::write_new_file(
-        dir,
-        &image.info.file_stem,
-        &image.info.extension,
-        &image.bytes,
-    )
-    .map(|path| path.to_string_lossy().into_owned())
-    .map_err(|err| format!("Could not save: {err}"))
+/// Writes one loaded image into `dir` under a name that does not exist yet,
+/// converting WebP and AVIF on the way.
+pub fn save_image(
+    dir: &Path,
+    image: &LoadedImage,
+    convert_to: ConvertTo,
+) -> Result<String, String> {
+    let (bytes, extension) = images::output_file(image, convert_to)?;
+    output::write_new_file(dir, &image.info.file_stem, extension, &bytes)
+        .map(|path| path.to_string_lossy().into_owned())
+        .map_err(|err| format!("Could not save: {err}"))
 }
 
 /// Saves the chosen images into the output folder. One failure does not stop the rest.
@@ -97,25 +111,31 @@ async fn save_images(
     cache: State<'_, ImageCache>,
     urls: Vec<String>,
     folder: String,
+    convert_to: ConvertTo,
 ) -> Result<Vec<SaveOutcome>, String> {
-    let dir = Path::new(&folder);
+    let dir = Path::new(&folder).to_path_buf();
     if !dir.is_dir() {
         return Err(format!("The output folder does not exist: {folder}"));
     }
-    Ok(urls
-        .into_iter()
-        .map(|url| {
-            let result = cache
-                .get(&url)
-                .ok_or_else(|| "Image is not loaded. Scan the page again.".to_string())
-                .and_then(|image| save_image(dir, &image));
-            let (path, error) = match result {
-                Ok(path) => (Some(path), None),
-                Err(error) => (None, Some(error)),
-            };
-            SaveOutcome { url, path, error }
-        })
-        .collect())
+    let images: Vec<_> = urls.into_iter().map(|url| (cache.get(&url), url)).collect();
+    // Converting and writing is slow work, so it runs off the async threads.
+    tauri::async_runtime::spawn_blocking(move || {
+        images
+            .into_iter()
+            .map(|(image, url)| {
+                let result = image
+                    .ok_or_else(|| "Image is not loaded. Scan the page again.".to_string())
+                    .and_then(|image| save_image(&dir, &image, convert_to));
+                let (path, error) = match result {
+                    Ok(path) => (Some(path), None),
+                    Err(error) => (None, Some(error)),
+                };
+                SaveOutcome { url, path, error }
+            })
+            .collect()
+    })
+    .await
+    .map_err(|_| "Saving failed.".to_string())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -133,4 +153,90 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::ImageFormat;
+
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("hireshoard-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn saving_converts_avif_and_never_overwrites() {
+        let dir = temp_dir("save");
+        let avif = images::inspect(
+            "https://example.com/photo.avif",
+            images::tests::SAMPLE_AVIF.to_vec(),
+        )
+        .unwrap();
+        let png = images::inspect(
+            "https://example.com/photo.png",
+            images::tests::sample(8, 8, ImageFormat::Png),
+        )
+        .unwrap();
+
+        let first = save_image(&dir, &avif, ConvertTo::Jpg).unwrap();
+        let second = save_image(&dir, &avif, ConvertTo::Jpg).unwrap();
+        let original = save_image(&dir, &png, ConvertTo::Jpg).unwrap();
+
+        assert!(first.ends_with("photo.jpg"));
+        assert!(second.ends_with("photo_2.jpg"));
+        assert!(original.ends_with("photo.png"));
+        assert_eq!(
+            image::guess_format(&std::fs::read(&first).unwrap()).unwrap(),
+            ImageFormat::Jpeg
+        );
+        assert_eq!(std::fs::read(&original).unwrap(), png.bytes);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Real network, real files. Run by hand: `cargo test -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "needs internet access"]
+    fn live_scan_download_convert_and_save() {
+        let dir = temp_dir("live");
+        let saved = tauri::async_runtime::block_on(async {
+            let client = net::build_client().unwrap();
+            let page_url = net::parse_http_url("https://en.wikipedia.org/wiki/Cat").unwrap();
+            let page = net::fetch(&client, page_url, net::MAX_PAGE_BYTES, true)
+                .await
+                .unwrap();
+            let urls = scrape::extract_image_urls(&String::from_utf8_lossy(&page.bytes), &page.url);
+            println!("found {} image URLs", urls.len());
+            assert!(urls.len() > 5);
+
+            let mut saved = Vec::new();
+            for url in urls.iter().take(12) {
+                let target = net::parse_http_url(url).unwrap();
+                let Ok(download) = net::fetch(&client, target, net::MAX_IMAGE_BYTES, false).await
+                else {
+                    continue;
+                };
+                let Ok(image) = images::inspect(url, download.bytes) else {
+                    continue;
+                };
+                println!(
+                    "{} x {} {} {url}",
+                    image.info.width, image.info.height, image.info.extension
+                );
+                saved.push(save_image(&dir, &image, ConvertTo::Jpg).unwrap());
+            }
+            saved
+        });
+        assert!(saved.len() >= 3, "saved only {}", saved.len());
+        // A local address reached from a public page must be refused.
+        let blocked = tauri::async_runtime::block_on(async {
+            let client = net::build_client().unwrap();
+            let local = net::parse_http_url("http://localhost:9/a.png").unwrap();
+            net::fetch(&client, local, net::MAX_IMAGE_BYTES, false).await
+        });
+        assert!(blocked.is_err_and(|err| err.starts_with("Blocked")));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

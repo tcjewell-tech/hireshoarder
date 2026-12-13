@@ -1,11 +1,14 @@
-//! All HTTP access goes through here: http(s) only, size-capped downloads.
+//! All HTTP access goes through here: http(s) only, size-capped downloads,
+//! and no reaching into this PC or the local network on behalf of a public web page.
 
+use std::net::{IpAddr, ToSocketAddrs};
 use std::time::Duration;
 
 use reqwest::Url;
 
 pub const MAX_PAGE_BYTES: usize = 10 * 1024 * 1024;
 pub const MAX_IMAGE_BYTES: usize = 100 * 1024 * 1024;
+const MAX_REDIRECTS: usize = 10;
 
 pub struct Fetched {
     /// Final URL after redirects.
@@ -19,7 +22,82 @@ pub fn build_client() -> reqwest::Result<reqwest::Client> {
         .user_agent(concat!("HiResHoard/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(15))
         .read_timeout(Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= MAX_REDIRECTS {
+                return attempt.error("too many redirects");
+            }
+            // A public site must not bounce the app to a local address.
+            let from_public = attempt
+                .previous()
+                .last()
+                .is_some_and(|prev| !is_local_literal(prev));
+            if from_public && is_local_literal(attempt.url()) {
+                attempt.error("redirect to a local address")
+            } else {
+                attempt.follow()
+            }
+        }))
         .build()
+}
+
+/// Loopback, private-range, link-local and similar addresses that are not on the public internet.
+pub fn is_private_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || (a == 100 && (b & 0xc0) == 64) // carrier-grade NAT, 100.64.0.0/10
+        }
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => is_private_ip(IpAddr::V4(v4)),
+            None => {
+                let first = v6.segments()[0];
+                v6.is_loopback()
+                    || v6.is_unspecified()
+                    || (first & 0xfe00) == 0xfc00 // unique local, fc00::/7
+                    || (first & 0xffc0) == 0xfe80 // link-local, fe80::/10
+            }
+        },
+    }
+}
+
+/// True when the host is plainly local without asking DNS: an IP literal in a private range, or localhost.
+pub fn is_local_literal(url: &Url) -> bool {
+    let Some(host) = url.host_str() else {
+        return true;
+    };
+    let host = host
+        .trim_matches(['[', ']'])
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    match host.parse::<IpAddr>() {
+        Ok(ip) => is_private_ip(ip),
+        Err(_) => host == "localhost" || host.ends_with(".localhost"),
+    }
+}
+
+/// True when the host is, or resolves to, this PC or the local network.
+pub async fn is_private(url: &Url) -> bool {
+    if is_local_literal(url) {
+        return true;
+    }
+    let Some(host) = url.host_str().map(str::to_owned) else {
+        return true;
+    };
+    let port = url.port_or_known_default().unwrap_or(443);
+    // The lookup blocks, so it runs off the async threads. If it fails, the download fails too.
+    tauri::async_runtime::spawn_blocking(move || {
+        (host.as_str(), port)
+            .to_socket_addrs()
+            .map(|mut addrs| addrs.any(|addr| is_private_ip(addr.ip())))
+            .unwrap_or(false)
+    })
+    .await
+    .unwrap_or(false)
 }
 
 /// Parses what the user typed into an http(s) URL. A missing scheme means https.
@@ -43,11 +121,21 @@ pub fn parse_http_url(input: &str) -> Result<Url, String> {
 }
 
 /// Downloads `url`, refusing anything larger than `max_bytes`.
+/// With `allow_private` false, addresses on this PC or the local network are refused:
+/// that is the setting for URLs that came out of a public web page.
 pub async fn fetch(
     client: &reqwest::Client,
     url: Url,
     max_bytes: usize,
+    allow_private: bool,
 ) -> Result<Fetched, String> {
+    // shortcut: this check and the download look the name up separately, so a DNS answer that
+    // changes in between can slip through; pin the resolved address if that ever matters.
+    if !allow_private && is_private(&url).await {
+        return Err(format!(
+            "Blocked: {url} points at this PC or the local network."
+        ));
+    }
     let too_large = || {
         format!(
             "Larger than the {} MB limit: {url}",
@@ -97,6 +185,8 @@ fn describe(err: &reqwest::Error) -> String {
         format!("the site answered {status}")
     } else if err.is_timeout() {
         "the site took too long to answer".into()
+    } else if err.is_redirect() {
+        "the site redirected somewhere it should not".into()
     } else if err.is_connect() {
         "could not connect".into()
     } else {
@@ -127,5 +217,39 @@ mod tests {
         assert!(parse_http_url("ftp://example.com/a.jpg").is_err());
         assert!(parse_http_url("mailto:someone").is_err());
         assert!(parse_http_url("https://").is_err());
+    }
+
+    #[test]
+    fn recognises_private_addresses() {
+        for private in [
+            "127.0.0.1",
+            "10.1.2.3",
+            "172.16.0.1",
+            "192.168.1.1",
+            "169.254.169.254",
+            "0.0.0.0",
+            "100.64.0.1",
+            "::1",
+            "fd00::1",
+            "fe80::1",
+            "::ffff:192.168.0.1",
+        ] {
+            assert!(is_private_ip(private.parse().unwrap()), "{private}");
+        }
+        for public in ["8.8.8.8", "172.32.0.1", "100.128.0.1", "2606:4700::1111"] {
+            assert!(!is_private_ip(public.parse().unwrap()), "{public}");
+        }
+    }
+
+    #[test]
+    fn recognises_local_hosts_without_dns() {
+        let local = |url: &str| is_local_literal(&Url::parse(url).unwrap());
+        assert!(local("http://localhost:3000/a.png"));
+        assert!(local("http://app.LOCALHOST./a.png"));
+        assert!(local("http://192.168.1.1/reboot"));
+        assert!(local("http://[::1]/a.png"));
+        assert!(local("http://2130706433/a.png")); // 127.0.0.1 written as one number
+        assert!(!local("https://example.com/a.png"));
+        assert!(!local("https://localhost.example.com/a.png"));
     }
 }

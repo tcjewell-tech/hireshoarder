@@ -8,9 +8,10 @@ use std::path::{Path, PathBuf};
 const MAX_STEM_CHARS: usize = 120;
 const MAX_ATTEMPTS: u32 = 10_000;
 const FALLBACK_STEM: &str = "image";
-const RESERVED_NAMES: [&str; 22] = [
-    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
-    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+const RESERVED_NAMES: [&str; 31] = [
+    "CONIN$", "CONOUT$", "CLOCK$", "COM¹", "COM²", "COM³", "LPT¹", "LPT²", "LPT³", "CON", "PRN",
+    "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1",
+    "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
 ];
 
 /// Turns an untrusted name (it comes from a URL) into a safe file stem:
@@ -96,6 +97,8 @@ mod tests {
         assert_eq!(sanitize_stem("con"), "image_con");
         assert_eq!(sanitize_stem("NUL.backup"), "image_NUL.backup");
         assert_eq!(sanitize_stem("console"), "console");
+        assert_eq!(sanitize_stem("COM¹"), "image_COM¹");
+        assert_eq!(sanitize_stem("conin$"), "image_conin$");
     }
 
     #[test]

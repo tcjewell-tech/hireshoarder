@@ -45,6 +45,18 @@ Weights: `--weight-normal` and `--weight-strong` only.
 | `.btn .btn-secondary` | Other actions |
 | `.btn .btn-ghost` | Low-emphasis actions, toolbars |
 
+Text fields and dropdowns use `.input`.
+
+## Layout
+
+One screen, top to bottom in the order of use: Output folder, Find images, Images, Save. Width is capped by `--content-width`.
+
+- **Grid:** tiles of `--thumb-size`, as many per row as fit. Each tile shows a checkbox, the preview, the file name in `--font-mono`, then dimensions and size with `.num`.
+- **List:** a table with Select, Preview (`--thumb-size-sm`), Name, Dimensions, Size, Format.
+- **Order:** largest image first, in both views.
+- **Selected:** the tile or row gets a `--color-accent` outline. The checkbox is the control; colour is never the only signal.
+- **Primary button:** "Scan page" until images are showing, then "Save selected".
+
 ## Not decided yet
 
-Grid/list layout, thumbnails, selection states and empty states are designed with their P0 features.
+Empty and loading states beyond a line of status text, and any light-mode review.
