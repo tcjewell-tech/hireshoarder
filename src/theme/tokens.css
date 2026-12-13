@@ -25,6 +25,11 @@
   --space-8: 32px;
   --space-12: 48px;
 
+  /* Layout sizes */
+  --content-width: 72rem;
+  --thumb-size: 176px;
+  --thumb-size-sm: 48px;
+
   /* Shape */
   --radius-sm: 4px;
   --radius-md: 8px;
