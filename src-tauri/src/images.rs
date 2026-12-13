@@ -2,7 +2,7 @@
 //! No network and no file access here.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -17,8 +17,9 @@ use crate::output::sanitize_stem;
 pub const THUMBNAIL_SIZE: u32 = 320;
 /// Most downloaded bytes kept in memory for one scan. A hostile page cannot push past this.
 pub const CACHE_BUDGET_BYTES: usize = 1024 * 1024 * 1024;
-/// Largest AVIF frame that will be decoded, in pixels (about 400 MB as RGBA).
-const MAX_AVIF_PIXELS: u32 = 100_000_000;
+/// Largest AVIF frame that will be decoded, in pixels. At the widest pixel type (16-bit RGBA,
+/// 8 bytes) that is 400 MB, in line with the 512 MB limit the `image` crate applies to other formats.
+const MAX_AVIF_PIXELS: u32 = 50_000_000;
 const JPEG_QUALITY: u8 = 92;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -51,7 +52,9 @@ struct CacheState {
     images: HashMap<String, Arc<LoadedImage>>,
     used: usize,
     budget: usize,
-    /// Whether images may come from this PC or the local network (only when the scanned page did).
+    /// The image URLs the current scan returned. Nothing else may be downloaded.
+    scan_urls: HashSet<String>,
+    /// Whether those images may come from this PC or the local network (only when the scanned page did).
     allow_private: bool,
 }
 
@@ -71,6 +74,7 @@ impl ImageCache {
             images: HashMap::new(),
             used: 0,
             budget,
+            scan_urls: HashSet::new(),
             allow_private: false,
         }))
     }
@@ -82,16 +86,20 @@ impl ImageCache {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Drops the previous scan's images and records where the new page lives.
-    pub fn start_scan(&self, allow_private: bool) {
+    /// Drops the previous scan's images and records what the new scan found and where its page lives.
+    pub fn start_scan(&self, allow_private: bool, urls: &[String]) {
         let mut state = self.lock();
         state.images.clear();
         state.used = 0;
+        state.scan_urls = urls.iter().cloned().collect();
         state.allow_private = allow_private;
     }
 
-    pub fn allow_private(&self) -> bool {
-        self.lock().allow_private
+    /// `None` if `url` is not part of the current scan (a leftover request from an earlier scan,
+    /// or an address no scan produced). Otherwise, whether it may be fetched from the local network.
+    pub fn scan_permits(&self, url: &str) -> Option<bool> {
+        let state = self.lock();
+        state.scan_urls.contains(url).then_some(state.allow_private)
     }
 
     pub fn get(&self, url: &str) -> Option<Arc<LoadedImage>> {
@@ -465,8 +473,10 @@ pub(crate) mod tests {
         assert!(cache.insert(image("https://example.com/c.png")).is_err());
         assert!(cache.get("https://example.com/c.png").is_none());
 
-        cache.start_scan(true);
-        assert!(cache.allow_private());
+        assert_eq!(cache.scan_permits("https://example.com/a.png"), None);
+        cache.start_scan(true, &["https://example.com/c.png".to_string()]);
+        assert_eq!(cache.scan_permits("https://example.com/c.png"), Some(true));
+        assert_eq!(cache.scan_permits("https://example.com/a.png"), None);
         assert!(cache.get("https://example.com/a.png").is_none());
         cache.insert(image("https://example.com/c.png")).unwrap();
     }

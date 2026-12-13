@@ -20,7 +20,7 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 # native-tls uses the TLS built into Windows; the default (rustls + aws-lc) needs CMake and NASM to build.
-reqwest = { version = "0.13", default-features = false, features = ["native-tls", "system-proxy"] }
+reqwest = { version = "0.13", default-features = false, features = ["native-tls"] }
 scraper = "0.29"
 # Only the formats the app handles; the default set pulls in an AVIF encoder, EXR and more.
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp", "tiff"] }

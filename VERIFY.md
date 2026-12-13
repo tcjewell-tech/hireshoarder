@@ -53,7 +53,7 @@ All four P0 features: output folder and collision-safe writer, page scraper, gri
 | `npm run build` | repo root | exit 0 |
 | `cargo fmt --check` | `src-tauri/` | exit 0 |
 | `cargo clippy -- -D warnings` | `src-tauri/` | exit 0 |
-| `cargo test` | `src-tauri/` | exit 0. 24 passed, 1 ignored (the live test) |
+| `cargo test` | `src-tauri/` | exit 0. 25 passed, 1 ignored (the live test) |
 | `cargo test -- --ignored` | `src-tauri/` | exit 0. Live test passed: scanned a real Wikipedia article, downloaded and saved images to a temp folder, and a `localhost` image address was refused |
 
 ### [verified] in the real app window
@@ -69,7 +69,7 @@ The dev build was driven by a script through the WebView2 debugging port (real w
 
 ### [asserted]
 
-- Private-network blocking covers redirects (read from the redirect policy in `net.rs`; only the direct case was run).
+- Private-network blocking covers redirects and host names that resolve to local addresses (the DNS filter is unit-tested with `localhost` and the direct case was run live; a real redirect to a local address was not staged).
 - The 1 GB memory budget stops a hostile page (unit-tested with a small budget, never hit for real).
 - AVIF files with 10-bit or 12-bit colour convert with correct brightness (only an 8-bit file was tested).
 
@@ -80,6 +80,7 @@ The dev build was driven by a script through the WebView2 debugging port (real w
 - The native "Choose folder" window (the script set the folder directly).
 - Light mode rendering.
 - Keyboard-only use, focus ring and screen-reader output.
+- Networks that require a proxy (proxies are deliberately not used).
 - Pages that need a login, block unknown apps, or build their images with JavaScript.
 - Very large pages (hundreds of images) and very large images.
 - Animated WebP/AVIF, and AVIF with transparency.

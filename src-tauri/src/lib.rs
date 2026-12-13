@@ -25,41 +25,48 @@ async fn pick_output_folder(app: tauri::AppHandle) -> Option<String> {
 /// Starts a new session: images from the previous scan are dropped from memory.
 #[tauri::command]
 async fn scan_page(
-    client: State<'_, reqwest::Client>,
+    http: State<'_, net::Http>,
     cache: State<'_, ImageCache>,
     url: String,
 ) -> Result<Vec<String>, String> {
-    // The user typed this address, so a local one (a NAS, a dev server) is allowed.
-    let page = net::fetch(
-        &client,
-        net::parse_http_url(&url)?,
-        net::MAX_PAGE_BYTES,
-        true,
-    )
-    .await?;
-    // Images may come from the local network only if the page itself did.
-    cache.start_scan(net::is_private(&page.url).await);
+    let typed = net::parse_http_url(&url)?;
+    // The user typed this address, so a local one (a NAS, a dev server) is allowed. A public
+    // address goes through the public-only client and cannot be bounced to a local one.
+    let local = net::is_private(&typed).await;
+    let page = http.fetch(typed, net::MAX_PAGE_BYTES, local).await?;
     let is_image = page
         .content_type
         .as_deref()
         .is_some_and(|kind| kind.starts_with("image/"));
-    if is_image {
-        return Ok(vec![page.url.into()]);
-    }
-    let html = String::from_utf8_lossy(&page.bytes);
-    Ok(scrape::extract_image_urls(&html, &page.url))
+    let urls = if is_image {
+        vec![page.url.into()]
+    } else {
+        scrape::extract_image_urls(&String::from_utf8_lossy(&page.bytes), &page.url)
+    };
+    // Images may come from the local network only if the page itself did.
+    cache.start_scan(local, &urls);
+    Ok(urls)
 }
 
 /// Downloads one image, checks it and keeps it in memory for previewing and saving.
 /// Returns `None` when the address turned out not to be an image (a web page, an unsupported format).
 #[tauri::command]
 async fn load_image(
-    client: State<'_, reqwest::Client>,
+    http: State<'_, net::Http>,
     cache: State<'_, ImageCache>,
     url: String,
 ) -> Result<Option<ImageInfo>, String> {
+    const STALE: &str = "This image is not part of the current scan.";
+    // Only addresses the current scan returned are fetched, with that scan's reach.
+    let allow_private = cache.scan_permits(&url).ok_or(STALE)?;
     let target = net::parse_http_url(&url)?;
-    let download = net::fetch(&client, target, net::MAX_IMAGE_BYTES, cache.allow_private()).await?;
+    let download = http
+        .fetch(target, net::MAX_IMAGE_BYTES, allow_private)
+        .await?;
+    // A new scan may have started while this download ran.
+    if cache.scan_permits(&url).is_none() {
+        return Err(STALE.into());
+    }
     if !images::is_supported_image(&download.bytes) {
         return Ok(None);
     }
@@ -142,7 +149,7 @@ async fn save_images(
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .manage(net::build_client().expect("error while building the HTTP client"))
+        .manage(net::Http::new().expect("error while building the HTTP clients"))
         .manage(ImageCache::default())
         .invoke_handler(tauri::generate_handler![
             pick_output_folder,
@@ -202,9 +209,10 @@ mod tests {
     fn live_scan_download_convert_and_save() {
         let dir = temp_dir("live");
         let saved = tauri::async_runtime::block_on(async {
-            let client = net::build_client().unwrap();
+            let http = net::Http::new().unwrap();
             let page_url = net::parse_http_url("https://en.wikipedia.org/wiki/Cat").unwrap();
-            let page = net::fetch(&client, page_url, net::MAX_PAGE_BYTES, true)
+            let page = http
+                .fetch(page_url, net::MAX_PAGE_BYTES, false)
                 .await
                 .unwrap();
             let urls = scrape::extract_image_urls(&String::from_utf8_lossy(&page.bytes), &page.url);
@@ -214,8 +222,7 @@ mod tests {
             let mut saved = Vec::new();
             for url in urls.iter().take(12) {
                 let target = net::parse_http_url(url).unwrap();
-                let Ok(download) = net::fetch(&client, target, net::MAX_IMAGE_BYTES, false).await
-                else {
+                let Ok(download) = http.fetch(target, net::MAX_IMAGE_BYTES, false).await else {
                     continue;
                 };
                 let Ok(image) = images::inspect(url, download.bytes) else {
@@ -232,9 +239,9 @@ mod tests {
         assert!(saved.len() >= 3, "saved only {}", saved.len());
         // A local address reached from a public page must be refused.
         let blocked = tauri::async_runtime::block_on(async {
-            let client = net::build_client().unwrap();
+            let http = net::Http::new().unwrap();
             let local = net::parse_http_url("http://localhost:9/a.png").unwrap();
-            net::fetch(&client, local, net::MAX_IMAGE_BYTES, false).await
+            http.fetch(local, net::MAX_IMAGE_BYTES, false).await
         });
         assert!(blocked.is_err_and(|err| err.starts_with("Blocked")));
         std::fs::remove_dir_all(&dir).unwrap();

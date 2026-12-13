@@ -54,7 +54,8 @@ Short records of choices that would otherwise surprise a future reader. Newest a
 
 **Decision:** Only `http` and `https`. Pages are capped at 10 MB and images at 100 MB. An address the user types may be local (a NAS, a dev server). An image URL found in a public page may not point at this PC or the local network, and a public site may not redirect to a local address.
 **Why:** A web page is untrusted input. Without this, a page could make the app send requests to a router or another device on the home network.
-**Consequence:** Scanning a page on the local network works, including its local images. Known gap: the check and the download look a host name up separately, so a DNS answer that changes in between is not caught.
+**How:** Two HTTP clients. Anything that starts on the public internet uses a public-only client whose DNS lookup drops local addresses from every answer and whose redirect rule refuses local IP addresses, so the rule holds across redirects and cannot be dodged by a DNS answer that changes between check and connect. A page the user typed that is itself local uses an open client. Images are downloaded only if the current scan returned their address.
+**Consequence:** Scanning a page on the local network works, including its local images. System proxies are not used (a proxy would do the DNS lookup instead of the app), so the app does not work on networks that require one.
 
 ## ADR-010: Images are held in memory, previews are made in Rust
 
