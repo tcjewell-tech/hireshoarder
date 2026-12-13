@@ -36,7 +36,7 @@ function App() {
     localStorage.getItem(CONVERT_KEY) === "png" ? "png" : "jpg",
   );
   const [saving, setSaving] = useState(false);
-  const [saveMessage, setSaveMessage] = useState("");
+  const [saveResult, setSaveResult] = useState<{ text: string; failed: boolean } | null>(null);
   // Results of an older scan that finish late must not land in the current one.
   const scanId = useRef(0);
 
@@ -45,6 +45,7 @@ function App() {
     .filter((image) => !(hideSmall && isSmall(image)))
     .sort((a, b) => b.width * b.height - a.width * a.height);
   const toSave = visible.filter((image) => selected.has(image.url)).map((image) => image.url);
+  const loading = progress !== null && progress.done < progress.total;
 
   async function chooseFolder() {
     setError("");
@@ -64,7 +65,7 @@ function App() {
     const current = () => id === scanId.current;
     Object.values(thumbs).forEach((thumb) => URL.revokeObjectURL(thumb));
     setError("");
-    setSaveMessage("");
+    setSaveResult(null);
     setImages([]);
     setThumbs({});
     setSelected(new Set());
@@ -101,20 +102,21 @@ function App() {
   }
 
   async function save() {
-    setError("");
-    setSaveMessage("");
+    setSaveResult(null);
     setSaving(true);
     try {
       const outcomes = await invoke<SaveOutcome[]>("save_images", { urls: toSave, folder, convertTo });
       const failed = outcomes.filter((outcome) => outcome.error);
       const saved = new Set(outcomes.filter((outcome) => outcome.path).map((outcome) => outcome.url));
       setSelected((prev) => new Set([...prev].filter((url) => !saved.has(url))));
-      setSaveMessage(
-        `Saved ${plural(saved.size, "file")}.` +
+      setSaveResult({
+        text:
+          `Saved ${plural(saved.size, "file")}.` +
           (failed.length ? ` ${failed.length} failed: ${failed[0].error}` : ""),
-      );
+        failed: failed.length > 0,
+      });
     } catch (err) {
-      setError(String(err));
+      setSaveResult({ text: String(err), failed: true });
     } finally {
       setSaving(false);
     }
@@ -128,27 +130,30 @@ function App() {
     });
   }
 
-  let status = "";
-  if (progress && progress.done < progress.total) {
+  let status = "Paste the address of a page to list its images.";
+  if (loading) {
     status = `Loading ${progress.done} of ${progress.total}…`;
   } else if (progress) {
     status =
       `Found ${plural(images.length, "image")}.` +
-      (progress.failed ? ` ${progress.failed} could not be loaded.` : "");
+      (progress.failed ? ` ${progress.failed} could not be loaded.` : "") +
+      (images.length === 0 ? " The page may need a login, or may add its images after it loads." : "");
+  } else if (scanning) {
+    status = "Reading the page…";
   }
 
   return (
     <main className="shell">
       <h1>HiResHoard</h1>
 
-      <section className="panel" aria-labelledby="folder-heading">
+      <section className="panel folder" aria-labelledby="folder-heading">
         <h2 id="folder-heading">Output folder</h2>
-        <p className={folder ? "path" : "muted"}>{folder || "No folder chosen yet."}</p>
-        <div className="row">
-          <button type="button" className="btn btn-secondary" onClick={chooseFolder}>
-            Choose folder…
-          </button>
-        </div>
+        <p className={folder ? "path folder-path" : "muted folder-path"} title={folder}>
+          {folder || "No folder chosen yet."}
+        </p>
+        <button type="button" className="btn btn-secondary" onClick={chooseFolder}>
+          Choose folder…
+        </button>
       </section>
 
       <section className="panel" aria-labelledby="find-heading">
@@ -164,6 +169,8 @@ function App() {
             className="input"
             type="text"
             inputMode="url"
+            autoFocus
+            spellCheck={false}
             aria-label="Web page address"
             placeholder="https://example.com/gallery"
             value={pageUrl}
@@ -177,9 +184,15 @@ function App() {
             {scanning ? "Scanning…" : "Scan page"}
           </button>
         </form>
+        {loading && <progress className="progress" value={progress.done} max={progress.total} />}
         <p className="muted num" role="status">
           {status}
         </p>
+        {error && (
+          <p className="error" role="alert">
+            {error}
+          </p>
+        )}
       </section>
 
       {images.length > 0 && (
@@ -196,44 +209,36 @@ function App() {
             onSelectNone={() => setSelected(new Set())}
           />
 
-          <section className="panel" aria-labelledby="save-heading">
-            <h2 id="save-heading">Save</h2>
-            <div className="row toolbar">
-              <label className="check">
-                Convert WebP and AVIF to
-                <select
-                  className="input select"
-                  value={convertTo}
-                  onChange={(event) => {
-                    const next: ConvertTo = event.currentTarget.value === "png" ? "png" : "jpg";
-                    setConvertTo(next);
-                    localStorage.setItem(CONVERT_KEY, next);
-                  }}
-                >
-                  <option value="jpg">JPG</option>
-                  <option value="png">PNG</option>
-                </select>
-              </label>
-              <button
-                type="button"
-                className="btn btn-primary"
-                disabled={saving || toSave.length === 0 || !folder}
-                onClick={save}
+          {/* Sticks to the bottom of the window so saving never needs a scroll past the grid. */}
+          <section className="savebar" aria-label="Save">
+            <label className="check">
+              Convert WebP and AVIF to
+              <select
+                className="input select"
+                value={convertTo}
+                onChange={(event) => {
+                  const next: ConvertTo = event.currentTarget.value === "png" ? "png" : "jpg";
+                  setConvertTo(next);
+                  localStorage.setItem(CONVERT_KEY, next);
+                }}
               >
-                {saving ? "Saving…" : "Save selected"}
-              </button>
-            </div>
-            <p className="muted" role="status">
-              {saveMessage || (!folder && "Choose an output folder first.")}
+                <option value="jpg">JPG</option>
+                <option value="png">PNG</option>
+              </select>
+            </label>
+            <p className={saveResult?.failed ? "error savebar-status" : "muted savebar-status"} role="status">
+              {saveResult?.text || (!folder && "Choose an output folder first.")}
             </p>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={saving || toSave.length === 0 || !folder}
+              onClick={save}
+            >
+              {saving ? "Saving…" : toSave.length ? `Save ${plural(toSave.length, "image")}` : "Save selected"}
+            </button>
           </section>
         </>
-      )}
-
-      {error && (
-        <p className="error" role="alert">
-          {error}
-        </p>
       )}
     </main>
   );

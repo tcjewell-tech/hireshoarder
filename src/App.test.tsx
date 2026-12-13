@@ -127,7 +127,7 @@ test("saves only the selected images into the chosen folder", async () => {
 
   expect(screen.getByRole("button", { name: "Save selected" })).toBeDisabled();
   fireEvent.click(screen.getByRole("checkbox", { name: /big\.jpg/ }));
-  fireEvent.click(screen.getByRole("button", { name: "Save selected" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save 1 image" }));
 
   expect(await screen.findByText("Saved 1 file.")).toBeInTheDocument();
   expect(save).toHaveBeenCalledWith({ urls: [BIG.url], folder: "Hoard", convertTo: "jpg" });
@@ -144,7 +144,7 @@ test("the conversion format can be switched to PNG and is remembered", async () 
 
   fireEvent.change(screen.getByLabelText("Convert WebP and AVIF to"), { target: { value: "png" } });
   fireEvent.click(screen.getByRole("checkbox", { name: /big\.jpg/ }));
-  fireEvent.click(screen.getByRole("button", { name: "Save selected" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save 1 image" }));
 
   await vi.waitFor(() =>
     expect(save).toHaveBeenCalledWith({ urls: [BIG.url], folder: "Hoard", convertTo: "png" }),
@@ -166,7 +166,7 @@ test("select all, then a partly failed save reports the failure", async () => {
   await screen.findByText("Found 2 images.");
 
   fireEvent.click(screen.getByRole("button", { name: "Select all" }));
-  fireEvent.click(screen.getByRole("button", { name: "Save selected" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save 2 images" }));
 
   expect(await screen.findByText("Saved 1 file. 1 failed: Could not save: disk full")).toBeInTheDocument();
   expect(screen.getByRole("checkbox", { name: /medium\.png/ })).toBeChecked();
@@ -180,8 +180,39 @@ test("saving needs an output folder", async () => {
 
   fireEvent.click(screen.getByRole("checkbox", { name: /big\.jpg/ }));
 
-  expect(screen.getByRole("button", { name: "Save selected" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Save 1 image" })).toBeDisabled();
   expect(screen.getByText("Choose an output folder first.")).toBeInTheDocument();
+});
+
+test("explains an empty result and a page with only small images", async () => {
+  backend(scanAnswers([]));
+  render(<App />);
+  expect(screen.getByText("Paste the address of a page to list its images.")).toBeInTheDocument();
+
+  scan();
+  expect(await screen.findByText(/Found 0 images\. The page may need a login/)).toBeInTheDocument();
+
+  backend(scanAnswers([ICON]));
+  scan();
+  expect(await screen.findByText(/Every image on this page is small/)).toBeInTheDocument();
+});
+
+test("a save that fails outright shows the reason next to the Save button", async () => {
+  localStorage.setItem("outputFolder", "Hoard");
+  backend({
+    ...scanAnswers([BIG]),
+    save_images: () => {
+      throw "The output folder does not exist: Hoard";
+    },
+  });
+  render(<App />);
+  scan();
+  await screen.findByText("Found 1 image.");
+
+  fireEvent.click(screen.getByRole("checkbox", { name: /big\.jpg/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Save 1 image" }));
+
+  expect(await screen.findByText("The output folder does not exist: Hoard")).toBeInTheDocument();
 });
 
 test("a failed scan shows the error", async () => {

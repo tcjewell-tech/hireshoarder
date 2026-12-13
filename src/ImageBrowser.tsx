@@ -31,28 +31,12 @@ function ImageBrowser(props: Props) {
 
   return (
     <section className="panel" aria-labelledby="images-heading">
-      <h2 id="images-heading">Images</h2>
-
       <div className="row toolbar">
-        <div className="row" role="group" aria-label="View">
-          {(["grid", "list"] as const).map((option) => (
-            <button
-              key={option}
-              type="button"
-              className={`btn ${view === option ? "btn-secondary" : "btn-ghost"}`}
-              aria-pressed={view === option}
-              onClick={() => setView(option)}
-            >
-              {option === "grid" ? "Grid" : "List"}
-            </button>
-          ))}
-        </div>
-        <button type="button" className="btn btn-ghost" onClick={props.onSelectAll}>
-          Select all
-        </button>
-        <button type="button" className="btn btn-ghost" onClick={props.onSelectNone}>
-          Select none
-        </button>
+        <h2 id="images-heading">Images</h2>
+        <p className="muted num toolbar-count">
+          {selectedCount} of {plural(images.length, "image")} selected
+          {props.hideSmall && props.hiddenCount > 0 && ` · ${props.hiddenCount} small hidden`}
+        </p>
         <label className="check">
           <input
             type="checkbox"
@@ -63,23 +47,46 @@ function ImageBrowser(props: Props) {
         </label>
       </div>
 
-      <p className="muted num">
-        {selectedCount} of {plural(images.length, "image")} selected
-        {props.hideSmall && props.hiddenCount > 0 && ` · ${props.hiddenCount} small hidden`}
-      </p>
+      <div className="row toolbar">
+        <div className="segmented" role="group" aria-label="View">
+          {(["grid", "list"] as const).map((option) => (
+            <button
+              key={option}
+              type="button"
+              className="btn btn-ghost"
+              aria-pressed={view === option}
+              onClick={() => setView(option)}
+            >
+              {option === "grid" ? "Grid" : "List"}
+            </button>
+          ))}
+        </div>
+        <button type="button" className="btn btn-ghost" onClick={props.onSelectAll}>
+          Select all
+        </button>
+        <button type="button" className="btn btn-ghost" onClick={props.onSelectNone} disabled={selectedCount === 0}>
+          Select none
+        </button>
+      </div>
 
-      {view === "grid" ? (
+      {images.length === 0 ? (
+        <p className="muted">Every image on this page is small. Untick "Hide small images" to see them.</p>
+      ) : view === "grid" ? (
         <ul className="grid">
           {images.map((image) => (
             <li key={image.url}>
               <label className="tile" data-selected={selected.has(image.url)}>
-                <input
-                  type="checkbox"
-                  checked={selected.has(image.url)}
-                  onChange={() => props.onToggle(image.url)}
-                />
                 {preview(image, "thumb")}
-                <span className="path">{name(image)}</span>
+                <span className="tile-name">
+                  <input
+                    type="checkbox"
+                    checked={selected.has(image.url)}
+                    onChange={() => props.onToggle(image.url)}
+                  />
+                  <span className="path clamp" title={name(image)}>
+                    {name(image)}
+                  </span>
+                </span>
                 <span className="muted num">
                   {formatDimensions(image.width, image.height)} · {formatBytes(image.byteLen)}
                 </span>
@@ -94,8 +101,12 @@ function ImageBrowser(props: Props) {
               <th scope="col">Select</th>
               <th scope="col">Preview</th>
               <th scope="col">Name</th>
-              <th scope="col">Dimensions</th>
-              <th scope="col">Size</th>
+              <th scope="col" className="numeric">
+                Dimensions
+              </th>
+              <th scope="col" className="numeric">
+                Size
+              </th>
               <th scope="col">Format</th>
             </tr>
           </thead>
@@ -112,8 +123,8 @@ function ImageBrowser(props: Props) {
                 </td>
                 <td>{preview(image, "thumb-sm")}</td>
                 <td className="path">{name(image)}</td>
-                <td className="num">{formatDimensions(image.width, image.height)}</td>
-                <td className="num">{formatBytes(image.byteLen)}</td>
+                <td className="num numeric">{formatDimensions(image.width, image.height)}</td>
+                <td className="num numeric">{formatBytes(image.byteLen)}</td>
                 <td>{image.extension.toUpperCase()}</td>
               </tr>
             ))}

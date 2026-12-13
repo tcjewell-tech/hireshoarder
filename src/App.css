@@ -3,10 +3,12 @@
 .shell {
   display: flex;
   flex-direction: column;
-  gap: var(--space-6);
+  gap: var(--space-4);
   max-width: var(--content-width);
+  min-height: 100vh;
+  box-sizing: border-box;
   margin: 0 auto;
-  padding: var(--space-8) var(--space-6);
+  padding: var(--space-6) var(--space-6) 0;
 }
 
 .panel {
@@ -19,10 +21,35 @@
   background: var(--color-surface);
 }
 
+/* One line: heading, path, button. */
+.folder {
+  flex-direction: row;
+  align-items: center;
+  gap: var(--space-4);
+}
+
+.folder-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .path {
   font-family: var(--font-mono);
   font-size: var(--text-sm);
   overflow-wrap: anywhere;
+}
+
+.clamp {
+  display: -webkit-box;
+  /* File names have no spaces; break anywhere so the first line fills before wrapping. */
+  word-break: break-all;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
 }
 
 .error {
@@ -37,7 +64,25 @@
 }
 
 .toolbar {
-  gap: var(--space-4);
+  gap: var(--space-2) var(--space-4);
+}
+
+.toolbar-count {
+  flex: 1;
+}
+
+.segmented {
+  display: flex;
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-sm);
+}
+
+.segmented .btn {
+  border-radius: 0;
+}
+
+.segmented .btn[aria-pressed="true"] {
+  background: var(--color-selected);
 }
 
 .check {
@@ -50,13 +95,9 @@
   flex: none;
 }
 
-input[type="checkbox"] {
-  accent-color: var(--color-accent);
-}
-
-input[type="checkbox"]:focus-visible {
-  outline: var(--focus-width) solid var(--color-focus);
-  outline-offset: var(--focus-width);
+.progress {
+  width: 100%;
+  height: var(--space-1);
 }
 
 .grid {
@@ -71,7 +112,7 @@ input[type="checkbox"]:focus-visible {
 .tile {
   display: flex;
   flex-direction: column;
-  gap: var(--space-1);
+  gap: var(--space-2);
   height: 100%;
   box-sizing: border-box;
   padding: var(--space-2);
@@ -79,16 +120,24 @@ input[type="checkbox"]:focus-visible {
   border-radius: var(--radius-sm);
   background: var(--color-bg);
   cursor: pointer;
+  transition:
+    border-color var(--transition-fast),
+    background-color var(--transition-fast);
 }
 
-.tile input {
-  align-self: flex-start;
+.tile:hover {
+  border-color: var(--color-text-muted);
 }
 
-.tile[data-selected="true"],
-.list tr[data-selected="true"] {
+.tile[data-selected="true"] {
   border-color: var(--color-accent);
-  outline: var(--border-width) solid var(--color-accent);
+  background: var(--color-selected);
+}
+
+.tile-name {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
 }
 
 .thumb {
@@ -122,4 +171,39 @@ input[type="checkbox"]:focus-visible {
 .list th {
   color: var(--color-text-muted);
   font-weight: var(--weight-strong);
+}
+
+.list .numeric {
+  text-align: right;
+}
+
+.list tbody tr {
+  transition: background-color var(--transition-fast);
+}
+
+.list tbody tr:hover {
+  background: var(--color-bg);
+}
+
+.list tbody tr[data-selected="true"] {
+  background: var(--color-selected);
+}
+
+.savebar {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+  /* Pushed to the window bottom when the page is short, and pulled out to the shell's edges. */
+  margin: auto calc(-1 * var(--space-6)) 0;
+  padding: var(--space-3) var(--space-6);
+  border-top: var(--border-width) solid var(--color-border);
+  background: var(--color-surface);
+}
+
+.savebar-status {
+  flex: 1;
+  min-width: 0;
 }

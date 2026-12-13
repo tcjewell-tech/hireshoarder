@@ -21,7 +21,9 @@ Source of truth for values: `src/theme/tokens.css`. This file says how to use th
 | `--color-border` | Dividers and outlines |
 | `--color-text` | Body text |
 | `--color-text-muted` | Secondary text, disabled text |
-| `--color-accent`, `--color-accent-hover` | Primary action, selection |
+| `--color-accent`, `--color-accent-hover`, `--color-accent-active` | Primary action and its hover and pressed states |
+| `--color-selected` | Background of a selected tile, row or view button |
+| `--color-hover` | Hover wash on ghost buttons |
 | `--color-on-accent` | Text on accent |
 | `--color-danger` | Errors and destructive actions |
 | `--color-focus` | Keyboard focus ring |
@@ -51,12 +53,20 @@ Text fields and dropdowns use `.input`.
 
 One screen, top to bottom in the order of use: Output folder, Find images, Images, Save. Width is capped by `--content-width`.
 
+- **Output folder:** one row: heading, path (cut with an ellipsis, full path on hover), button.
+- **Save bar:** stuck to the bottom of the window, so saving never needs a scroll past the images. The button names what it will do ("Save 3 images").
+- **Messages sit where the action is:** scan errors under the address field, save results and save errors in the save bar.
+
 - **Grid:** tiles of `--thumb-size`, as many per row as fit. Each tile shows a checkbox, the preview, the file name in `--font-mono`, then dimensions and size with `.num`.
 - **List:** a table with Select, Preview (`--thumb-size-sm`), Name, Dimensions, Size, Format.
 - **Order:** largest image first, in both views.
-- **Selected:** the tile or row gets a `--color-accent` outline. The checkbox is the control; colour is never the only signal.
+- **Selected:** the tile or row gets the `--color-selected` tint (tiles also an accent border). The checkbox is the control; colour is never the only signal.
+- **File names** in tiles are cut at two lines; the full name shows on hover.
 - **Primary button:** "Scan page" until images are showing, then "Save selected".
 
-## Not decided yet
+## States and motion
 
-Empty and loading states beyond a line of status text, and any light-mode review.
+- Every button has hover, pressed, focus and disabled looks. Disabled is `--disabled-opacity`.
+- Loading shows a thin progress bar and a count. Empty results say why and what to try.
+- Transitions use `--transition-fast` and only mark a state change. They switch off under "reduce motion".
+- Text selection, the text cursor and checkboxes use the accent colour.

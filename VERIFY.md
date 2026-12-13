@@ -79,13 +79,30 @@ The dev build was driven by a script through the WebView2 debugging port (real w
 - The 1 GB memory budget stops a hostile page (unit-tested with a small budget, never hit for real).
 - AVIF files with 10-bit or 12-bit colour convert with correct brightness (only an 8-bit file was tested).
 
+### [verified] CI
+
+GitHub Actions run for commit `4d914d3` on `main` (2026-12-12): completed with `success`, every step passed with all four features in place.
+
+## UI glow-up (2026-12-12)
+
+One polish pass against `DESIGN.md`: sticky save bar, one-row output folder, messages next to their action, button states, selection tint, clamped file names, empty-result guidance, progress bar.
+
+### [verified]
+
+- `npm run lint` exit 0; `npm test` exit 0 (19 tests); `npm run build` exit 0; the three Rust checks exit 0.
+- Screenshots of the real dev window after a live scan, read by eye: dark grid, light grid, light list, dark list, and a 560 px wide window. Layout held in all five; the save bar stayed pinned and read "Save 2 images" with two tiles ticked.
+- No raw colours, `px` values or inline styles in `src/` outside `tokens.css`.
+
+### [asserted]
+
+- Text contrast meets 4.5:1 in both themes (computed by hand from the token values, not measured by a tool).
+- The last tweak (file names break anywhere before wrapping) was not re-screenshotted.
+
 ## Never tested
 
-- The P0 features on GitHub Actions (CI last ran before they existed).
 - The CI workflow on a pull request (only the push trigger has run).
 - The native "Choose folder" window (the script set the folder directly).
-- Light mode rendering.
-- Keyboard-only use, focus ring and screen-reader output.
+- Keyboard-only use and screen-reader output.
 - Networks that require a proxy (proxies are deliberately not used).
 - Pages that need a login, block unknown apps, or build their images with JavaScript.
 - Very large pages (hundreds of images) and very large images.
