@@ -67,6 +67,12 @@ The dev build was driven by a script through the WebView2 debugging port (real w
 - A `file://` address was refused with a clear message.
 - Links that turned out to be web pages (37 on that article) were skipped without being counted as failures.
 
+### [verified] release build and install
+
+- `npm run tauri build -- --bundles nsis` on a clean tree: exit 0, produced `HiResHoard_0.1.0_x64-setup.exe` (3.2 MB).
+- The same scripted run as above passed against the release build (AVIF to JPG, WebP to PNG, 52 images with previews from a real article, `_2` suffix, `file://` refused).
+- The installer was run silently from a normal terminal with a chosen install folder: the app and its uninstaller were installed there, Start Menu and desktop shortcuts and an uninstall entry were created, and the installed app started.
+
 ### [asserted]
 
 - Private-network blocking covers redirects and host names that resolve to local addresses (the DNS filter is unit-tested with `localhost` and the direct case was run live; a real redirect to a local address was not staged).
