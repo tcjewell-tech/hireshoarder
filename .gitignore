@@ -32,6 +32,9 @@ review-bundle*.md
 logs
 *.log
 
+# Local tool config
+.claude/
+
 # Editors and OS junk
 .vscode/*
 !.vscode/extensions.json

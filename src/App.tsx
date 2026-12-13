@@ -1,36 +1,45 @@
+import { invoke } from "@tauri-apps/api/core";
+import { useState } from "react";
 import "./App.css";
 
-const P0_TOTAL = 4;
+const FOLDER_KEY = "outputFolder";
 
 function App() {
+  const [folder, setFolder] = useState(() => localStorage.getItem(FOLDER_KEY) ?? "");
+  const [error, setError] = useState("");
+
+  async function chooseFolder() {
+    setError("");
+    try {
+      const picked = await invoke<string | null>("pick_output_folder");
+      if (picked) {
+        setFolder(picked);
+        localStorage.setItem(FOLDER_KEY, picked);
+      }
+    } catch (err) {
+      setError(String(err));
+    }
+  }
+
   return (
     <main className="shell">
-      <header>
-        <h1>HiResHoard — Workshop Ready</h1>
-        <p className="muted">Starter kit is in place. No features built yet.</p>
-      </header>
+      <h1>HiResHoard</h1>
 
-      <section className="panel" aria-labelledby="status-heading">
-        <h2 id="status-heading">Status</h2>
-        <p>
-          P0 features built: <span className="num">0 / {P0_TOTAL}</span>
-        </p>
-      </section>
-
-      <section className="panel" aria-labelledby="tokens-heading">
-        <h2 id="tokens-heading">Token preview</h2>
+      <section className="panel" aria-labelledby="folder-heading">
+        <h2 id="folder-heading">Output folder</h2>
+        <p className={folder ? "path" : "muted"}>{folder || "No folder chosen yet."}</p>
         <div className="row">
-          <button type="button" className="btn btn-primary">
-            Primary
-          </button>
-          <button type="button" className="btn btn-secondary">
-            Secondary
-          </button>
-          <button type="button" className="btn btn-ghost">
-            Ghost
+          <button type="button" className="btn btn-secondary" onClick={chooseFolder}>
+            Choose folder…
           </button>
         </div>
       </section>
+
+      {error && (
+        <p className="error" role="alert">
+          {error}
+        </p>
+      )}
     </main>
   );
 }

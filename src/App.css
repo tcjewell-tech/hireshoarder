@@ -19,6 +19,16 @@
   background: var(--color-surface);
 }
 
+.path {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.error {
+  color: var(--color-danger);
+}
+
 .row {
   display: flex;
   flex-wrap: wrap;
