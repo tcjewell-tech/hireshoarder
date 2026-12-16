@@ -1,13 +1,19 @@
-//! Downloaded images: format detection, decoding, thumbnails, conversion and the in-memory cache.
+//! Loaded images: format detection, decoding, thumbnails, conversion and the in-memory cache.
 //! No network and no file access here.
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use image::codecs::gif::GifDecoder;
 use image::codecs::jpeg::JpegEncoder;
-use image::{DynamicImage, ImageBuffer, ImageFormat, ImageReader, RgbImage};
+use image::codecs::png::PngEncoder;
+use image::{
+    AnimationDecoder, DynamicImage, ImageBuffer, ImageDecoder, ImageEncoder, ImageFormat,
+    ImageReader, ImageResult, RgbImage,
+};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 
@@ -36,8 +42,11 @@ pub struct ImageInfo {
 pub struct LoadedImage {
     pub info: ImageInfo,
     pub format: ImageFormat,
-    /// The download, byte for byte.
+    /// The download, byte for byte. Empty when the original is a file on this PC (`file`).
     pub bytes: Vec<u8>,
+    /// Where the original is on disk. It is read again when saved, so a big folder does not
+    /// have to fit in memory.
+    pub file: Option<PathBuf>,
     /// PNG preview.
     pub thumbnail: Vec<u8>,
 }
@@ -48,18 +57,28 @@ impl LoadedImage {
     }
 }
 
+/// Where the current scan's images come from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Source {
+    /// Web addresses. `allow_private`: whether they may be on this PC or the local network
+    /// (only when the scanned page was).
+    Web { allow_private: bool },
+    /// Files in a folder on this PC.
+    Folder,
+}
+
 struct CacheState {
     images: HashMap<String, Arc<LoadedImage>>,
     used: usize,
     budget: usize,
-    /// The image URLs the current scan returned. Nothing else may be downloaded.
+    /// The image URLs (or file paths) the current scan returned. Nothing else may be loaded.
     scan_urls: HashSet<String>,
-    /// Whether those images may come from this PC or the local network (only when the scanned page did).
-    allow_private: bool,
+    source: Source,
 }
 
 // shortcut: downloaded originals stay in memory (up to CACHE_BUDGET_BYTES) until the next scan,
 // move to temp files if pages with hundreds of large images become common.
+// Originals from a folder on this PC are not kept: only their previews count against the budget.
 pub struct ImageCache(Mutex<CacheState>);
 
 impl Default for ImageCache {
@@ -75,7 +94,9 @@ impl ImageCache {
             used: 0,
             budget,
             scan_urls: HashSet::new(),
-            allow_private: false,
+            source: Source::Web {
+                allow_private: false,
+            },
         }))
     }
 
@@ -86,20 +107,20 @@ impl ImageCache {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Drops the previous scan's images and records what the new scan found and where its page lives.
-    pub fn start_scan(&self, allow_private: bool, urls: &[String]) {
+    /// Drops the previous scan's images and records what the new scan found and where it came from.
+    pub fn start_scan(&self, source: Source, urls: &[String]) {
         let mut state = self.lock();
         state.images.clear();
         state.used = 0;
         state.scan_urls = urls.iter().cloned().collect();
-        state.allow_private = allow_private;
+        state.source = source;
     }
 
     /// `None` if `url` is not part of the current scan (a leftover request from an earlier scan,
-    /// or an address no scan produced). Otherwise, whether it may be fetched from the local network.
-    pub fn scan_permits(&self, url: &str) -> Option<bool> {
+    /// or an address no scan produced). Otherwise, where the current scan loads its images from.
+    pub fn scan_permits(&self, url: &str) -> Option<Source> {
         let state = self.lock();
-        state.scan_urls.contains(url).then_some(state.allow_private)
+        state.scan_urls.contains(url).then_some(state.source)
     }
 
     pub fn get(&self, url: &str) -> Option<Arc<LoadedImage>> {
@@ -163,14 +184,36 @@ fn decode_avif(bytes: &[u8]) -> Result<DynamicImage, String> {
     image.ok_or_else(|| "Unsupported AVIF pixel layout.".to_string())
 }
 
+/// Reads the file's header only, for its rotation and colour profile. Not for AVIF.
+fn header(bytes: &[u8], format: ImageFormat) -> ImageResult<impl ImageDecoder> {
+    ImageReader::with_format(Cursor::new(bytes), format).into_decoder()
+}
+
 pub fn decode(bytes: &[u8], format: ImageFormat) -> Result<DynamicImage, String> {
     if format == ImageFormat::Avif {
         return decode_avif(bytes);
     }
     // ImageReader applies the crate's default memory limits, which stops decompression bombs.
-    ImageReader::with_format(Cursor::new(bytes), format)
+    let mut image = ImageReader::with_format(Cursor::new(bytes), format)
         .decode()
-        .map_err(|err| format!("Could not read the image: {err}"))
+        .map_err(|err| format!("Could not read the image: {err}"))?;
+    // Phones store photos sideways plus a "turn me" tag. A converted file has no tag, so turn here.
+    if let Ok(orientation) = header(bytes, format).and_then(|mut file| file.orientation()) {
+        image.apply_orientation(orientation);
+    }
+    Ok(image)
+}
+
+/// The embedded RGB colour profile, without which wide-gamut photos look washed out.
+/// Others (CMYK, grey) do not fit the RGB pixels that get written.
+fn rgb_profile(bytes: &[u8], format: ImageFormat) -> Option<Vec<u8>> {
+    let profile = header(bytes, format).ok()?.icc_profile().ok()??;
+    (profile.get(16..20) == Some(b"RGB ")).then_some(profile)
+}
+
+fn is_animated_gif(bytes: &[u8]) -> bool {
+    GifDecoder::new(Cursor::new(bytes))
+        .is_ok_and(|gif| gif.into_frames().take(2).filter(Result::is_ok).count() > 1)
 }
 
 pub fn encode(image: &DynamicImage, format: ImageFormat) -> Result<Vec<u8>, String> {
@@ -219,10 +262,21 @@ pub fn inspect(url: &str, bytes: Vec<u8>) -> Result<LoadedImage, String> {
         format,
         thumbnail: thumbnail_png(&image)?,
         bytes,
+        file: None,
     })
 }
 
-/// What WebP and AVIF images are converted to when saved.
+/// `inspect` for a file on this PC: named after the file, and only the preview stays in memory.
+pub fn inspect_file(path: &Path, bytes: Vec<u8>) -> Result<LoadedImage, String> {
+    let mut loaded = inspect(&path.to_string_lossy(), bytes)?;
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    loaded.info.file_stem = sanitize_stem(&stem);
+    loaded.bytes = Vec::new();
+    loaded.file = Some(path.to_path_buf());
+    Ok(loaded)
+}
+
+/// What images are converted to when saved.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum ConvertTo {
@@ -240,26 +294,43 @@ fn flatten_on_white(image: &DynamicImage) -> RgbImage {
     })
 }
 
-/// The bytes and extension to write for `image`.
-/// WebP and AVIF are converted (ADR-004); every other format is written byte for byte.
+/// The bytes and extension to write for an original in `format` (ADR-013).
+/// Written byte for byte: an original already in the chosen format, and an animated GIF,
+/// which would lose its animation.
 pub fn output_file(
-    image: &LoadedImage,
+    bytes: &[u8],
+    format: ImageFormat,
     convert_to: ConvertTo,
-) -> Result<(Cow<'_, [u8]>, &str), String> {
-    if !matches!(image.format, ImageFormat::WebP | ImageFormat::Avif) {
-        return Ok((Cow::Borrowed(&image.bytes), &image.info.extension));
+) -> Result<(Cow<'_, [u8]>, &'static str), String> {
+    let (target, extension) = match convert_to {
+        ConvertTo::Jpg => (ImageFormat::Jpeg, "jpg"),
+        ConvertTo::Png => (ImageFormat::Png, "png"),
+    };
+    if format == target {
+        return Ok((Cow::Borrowed(bytes), extension));
     }
-    let decoded = decode(&image.bytes, image.format)?;
+    if format == ImageFormat::Gif && is_animated_gif(bytes) {
+        return Ok((Cow::Borrowed(bytes), "gif"));
+    }
+    let decoded = decode(bytes, format)?;
+    let profile = rgb_profile(bytes, format).unwrap_or_default();
+    let mut out = Vec::new();
     match convert_to {
-        ConvertTo::Png => Ok((Cow::Owned(encode(&decoded, ImageFormat::Png)?), "png")),
         ConvertTo::Jpg => {
-            let mut out = Vec::new();
-            JpegEncoder::new_with_quality(&mut out, JPEG_QUALITY)
-                .encode_image(&flatten_on_white(&decoded))
-                .map_err(|err| format!("Could not write the image: {err}"))?;
-            Ok((Cow::Owned(out), "jpg"))
+            let mut encoder = JpegEncoder::new_with_quality(&mut out, JPEG_QUALITY);
+            let _ = encoder.set_icc_profile(profile);
+            encoder.encode_image(&flatten_on_white(&decoded))
+        }
+        ConvertTo::Png => {
+            let mut encoder = PngEncoder::new(&mut out);
+            if !profile.is_empty() {
+                let _ = encoder.set_icc_profile(profile);
+            }
+            decoded.write_with_encoder(encoder)
         }
     }
+    .map_err(|err| format!("Could not write the image: {err}"))?;
+    Ok((Cow::Owned(out), extension))
 }
 
 fn percent_decode(input: &str) -> String {
@@ -397,7 +468,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn webp_and_avif_are_converted_and_other_formats_are_untouched() {
+    fn everything_is_converted_except_originals_already_in_the_chosen_format() {
         let webp = inspect(
             "https://example.com/a.webp",
             sample(40, 30, ImageFormat::WebP),
@@ -410,21 +481,77 @@ pub(crate) mod tests {
         )
         .unwrap();
 
-        for (source, size) in [(&webp, (40, 30)), (&avif, (64, 48))] {
-            let (bytes, ext) = output_file(source, ConvertTo::Jpg).unwrap();
+        let gif = inspect(
+            "https://example.com/d.gif",
+            sample(40, 30, ImageFormat::Gif),
+        )
+        .unwrap();
+        let png = inspect(
+            "https://example.com/e.png",
+            sample(40, 30, ImageFormat::Png),
+        )
+        .unwrap();
+
+        for (source, size) in [(&webp, (40, 30)), (&avif, (64, 48)), (&gif, (40, 30))] {
+            let (bytes, ext) = output_file(&source.bytes, source.format, ConvertTo::Jpg).unwrap();
             assert_eq!(ext, "jpg");
             assert_eq!(image::guess_format(&bytes).unwrap(), ImageFormat::Jpeg);
             let decoded = decode(&bytes, ImageFormat::Jpeg).unwrap();
             assert_eq!((decoded.width(), decoded.height()), size);
 
-            let (bytes, ext) = output_file(source, ConvertTo::Png).unwrap();
+            let (bytes, ext) = output_file(&source.bytes, source.format, ConvertTo::Png).unwrap();
             assert_eq!(ext, "png");
             assert_eq!(image::guess_format(&bytes).unwrap(), ImageFormat::Png);
         }
 
-        let (bytes, ext) = output_file(&jpeg, ConvertTo::Png).unwrap();
-        assert_eq!(ext, "jpg");
-        assert_eq!(bytes.as_ref(), jpeg.bytes.as_slice());
+        for (source, same, other, other_format) in [
+            (&jpeg, ConvertTo::Jpg, ConvertTo::Png, ImageFormat::Png),
+            (&png, ConvertTo::Png, ConvertTo::Jpg, ImageFormat::Jpeg),
+        ] {
+            let (bytes, ext) = output_file(&source.bytes, source.format, same).unwrap();
+            assert_eq!(ext, source.info.extension);
+            assert_eq!(bytes.as_ref(), source.bytes.as_slice());
+            let (bytes, _) = output_file(&source.bytes, source.format, other).unwrap();
+            assert_eq!(image::guess_format(&bytes).unwrap(), other_format);
+        }
+    }
+
+    #[test]
+    fn an_animated_gif_keeps_its_animation() {
+        let mut gif = Vec::new();
+        let frame = || image::Frame::new(RgbaImage::from_pixel(4, 4, Rgba([9, 9, 9, 255])));
+        image::codecs::gif::GifEncoder::new(&mut gif)
+            .encode_frames([frame(), frame()])
+            .unwrap();
+
+        let (bytes, ext) = output_file(&gif, ImageFormat::Gif, ConvertTo::Jpg).unwrap();
+        assert_eq!(ext, "gif");
+        assert_eq!(bytes.as_ref(), gif.as_slice());
+    }
+
+    #[test]
+    fn converting_a_phone_photo_keeps_it_upright_and_keeps_its_colour_profile() {
+        // Exif with one entry: orientation 6, "turn 90 degrees clockwise to view".
+        let exif = [
+            b"MM\0\x2a\0\0\0\x08\0\x01".as_slice(),
+            b"\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0",
+        ]
+        .concat();
+        let mut profile = vec![0; 128];
+        profile[16..20].copy_from_slice(b"RGB ");
+        let mut photo = Vec::new();
+        let mut encoder = JpegEncoder::new(&mut photo);
+        encoder.set_exif_metadata(exif).unwrap();
+        encoder.set_icc_profile(profile.clone()).unwrap();
+        encoder.encode_image(&RgbImage::new(40, 30)).unwrap();
+
+        let loaded = inspect("https://example.com/photo.jpg", photo.clone()).unwrap();
+        assert_eq!((loaded.info.width, loaded.info.height), (30, 40));
+
+        let (bytes, _) = output_file(&photo, ImageFormat::Jpeg, ConvertTo::Png).unwrap();
+        let png = decode(&bytes, ImageFormat::Png).unwrap();
+        assert_eq!((png.width(), png.height()), (30, 40));
+        assert_eq!(rgb_profile(&bytes, ImageFormat::Png), Some(profile));
     }
 
     #[test]
@@ -434,7 +561,7 @@ pub(crate) mod tests {
             sample(16, 16, ImageFormat::WebP),
         )
         .unwrap();
-        let (bytes, _) = output_file(&webp, ConvertTo::Png).unwrap();
+        let (bytes, _) = output_file(&webp.bytes, webp.format, ConvertTo::Png).unwrap();
         let png = decode(&bytes, ImageFormat::Png).unwrap().to_rgb8();
         assert_eq!(png.get_pixel(8, 8).0, [200, 30, 30]);
 
@@ -474,8 +601,11 @@ pub(crate) mod tests {
         assert!(cache.get("https://example.com/c.png").is_none());
 
         assert_eq!(cache.scan_permits("https://example.com/a.png"), None);
-        cache.start_scan(true, &["https://example.com/c.png".to_string()]);
-        assert_eq!(cache.scan_permits("https://example.com/c.png"), Some(true));
+        let local = Source::Web {
+            allow_private: true,
+        };
+        cache.start_scan(local, &["https://example.com/c.png".to_string()]);
+        assert_eq!(cache.scan_permits("https://example.com/c.png"), Some(local));
         assert_eq!(cache.scan_permits("https://example.com/a.png"), None);
         assert!(cache.get("https://example.com/a.png").is_none());
         cache.insert(image("https://example.com/c.png")).unwrap();

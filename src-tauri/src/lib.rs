@@ -1,18 +1,20 @@
+pub mod folder;
 pub mod images;
 pub mod net;
 pub mod output;
 pub mod scrape;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use images::{ConvertTo, ImageCache, ImageInfo, LoadedImage};
+use images::{ConvertTo, ImageCache, ImageInfo, LoadedImage, Source};
 use serde::Serialize;
 use tauri::State;
 use tauri_plugin_dialog::DialogExt;
 
-/// Opens the native folder picker. Returns `None` if the user cancels.
+/// Opens the native folder picker (for the source folder and the output folder).
+/// Returns `None` if the user cancels.
 #[tauri::command]
-async fn pick_output_folder(app: tauri::AppHandle) -> Option<String> {
+async fn pick_folder(app: tauri::AppHandle) -> Option<String> {
     app.dialog()
         .file()
         .blocking_pick_folder()
@@ -45,12 +47,32 @@ async fn scan_page(
     };
     // Images may come from the local network only if the page itself did.
     // That is judged by the server the page was really fetched from, after any redirects.
-    cache.start_scan(page.from_local_network, &urls);
+    let source = Source::Web {
+        allow_private: page.from_local_network,
+    };
+    cache.start_scan(source, &urls);
     Ok(urls)
 }
 
-/// Downloads one image, checks it and keeps it in memory for previewing and saving.
-/// Returns `None` when the address turned out not to be an image (a web page, an unsupported format).
+/// Lists the image files directly inside a folder on this PC, as full paths.
+/// Starts a new session, like `scan_page`. The paths are then loaded with `load_image`.
+#[tauri::command]
+async fn scan_folder(cache: State<'_, ImageCache>, folder: String) -> Result<Vec<String>, String> {
+    let dir = PathBuf::from(folder);
+    let files = tauri::async_runtime::spawn_blocking(move || folder::list_images(&dir))
+        .await
+        .map_err(|_| "Could not open the folder.".to_string())??;
+    let paths: Vec<String> = files
+        .iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect();
+    cache.start_scan(Source::Folder, &paths);
+    Ok(paths)
+}
+
+/// Loads one image of the current scan (a download, or a file of the scanned folder), checks it
+/// and keeps it for previewing and saving. `url` is the address or file path the scan returned.
+/// Returns `None` when it turned out not to be an image (a web page, an unsupported format).
 #[tauri::command]
 async fn load_image(
     http: State<'_, net::Http>,
@@ -58,25 +80,42 @@ async fn load_image(
     url: String,
 ) -> Result<Option<ImageInfo>, String> {
     const STALE: &str = "This image is not part of the current scan.";
-    // Only addresses the current scan returned are fetched, with that scan's reach.
-    let allow_private = cache.scan_permits(&url).ok_or(STALE)?;
-    let target = net::parse_http_url(&url)?;
-    let download = http
-        .fetch(target, net::MAX_IMAGE_BYTES, allow_private)
-        .await?;
-    // A new scan may have started while this download ran.
+    const FAILED: &str = "Image processing failed.";
+    // Only what the current scan returned is loaded, with that scan's reach.
+    let (bytes, file) = match cache.scan_permits(&url).ok_or(STALE)? {
+        Source::Web { allow_private } => {
+            let target = net::parse_http_url(&url)?;
+            let download = http
+                .fetch(target, net::MAX_IMAGE_BYTES, allow_private)
+                .await?;
+            (download.bytes, None)
+        }
+        Source::Folder => {
+            let path = PathBuf::from(&url);
+            let from = path.clone();
+            let bytes = tauri::async_runtime::spawn_blocking(move || {
+                folder::read_file(&from, net::MAX_IMAGE_BYTES)
+            })
+            .await
+            .map_err(|_| FAILED.to_string())??;
+            (bytes, Some(path))
+        }
+    };
+    // A new scan may have started while this one loaded.
     if cache.scan_permits(&url).is_none() {
         return Err(STALE.into());
     }
-    if !images::is_supported_image(&download.bytes) {
+    if !images::is_supported_image(&bytes) {
         return Ok(None);
     }
     // Decoding is CPU work, so it runs off the async threads.
     let key = url.clone();
-    let loaded =
-        tauri::async_runtime::spawn_blocking(move || images::inspect(&key, download.bytes))
-            .await
-            .map_err(|_| "Image processing failed.".to_string())??;
+    let loaded = tauri::async_runtime::spawn_blocking(move || match file {
+        Some(path) => images::inspect_file(&path, bytes),
+        None => images::inspect(&key, bytes),
+    })
+    .await
+    .map_err(|_| FAILED.to_string())??;
     let info = loaded.info.clone();
     cache.insert(loaded)?;
     Ok(Some(info))
@@ -101,13 +140,21 @@ pub struct SaveOutcome {
 }
 
 /// Writes one loaded image into `dir` under a name that does not exist yet,
-/// converting WebP and AVIF on the way.
+/// converting it to the chosen format on the way.
 pub fn save_image(
     dir: &Path,
     image: &LoadedImage,
     convert_to: ConvertTo,
 ) -> Result<String, String> {
-    let (bytes, extension) = images::output_file(image, convert_to)?;
+    let from_disk;
+    let original = match &image.file {
+        Some(path) => {
+            from_disk = folder::read_file(path, net::MAX_IMAGE_BYTES)?;
+            &from_disk
+        }
+        None => &image.bytes,
+    };
+    let (bytes, extension) = images::output_file(original, image.format, convert_to)?;
     output::write_new_file(dir, &image.info.file_stem, extension, &bytes)
         .map(|path| path.to_string_lossy().into_owned())
         .map_err(|err| format!("Could not save: {err}"))
@@ -132,7 +179,7 @@ async fn save_images(
             .into_iter()
             .map(|(image, url)| {
                 let result = image
-                    .ok_or_else(|| "Image is not loaded. Scan the page again.".to_string())
+                    .ok_or_else(|| "Image is not loaded. Scan again.".to_string())
                     .and_then(|image| save_image(&dir, &image, convert_to));
                 let (path, error) = match result {
                     Ok(path) => (Some(path), None),
@@ -153,8 +200,9 @@ pub fn run() {
         .manage(net::Http::new().expect("error while building the HTTP clients"))
         .manage(ImageCache::default())
         .invoke_handler(tauri::generate_handler![
-            pick_output_folder,
+            pick_folder,
             scan_page,
+            scan_folder,
             load_image,
             thumbnail,
             save_images
@@ -168,7 +216,7 @@ mod tests {
     use super::*;
     use image::ImageFormat;
 
-    fn temp_dir(name: &str) -> std::path::PathBuf {
+    pub(crate) fn temp_dir(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("hireshoard-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -191,7 +239,7 @@ mod tests {
 
         let first = save_image(&dir, &avif, ConvertTo::Jpg).unwrap();
         let second = save_image(&dir, &avif, ConvertTo::Jpg).unwrap();
-        let original = save_image(&dir, &png, ConvertTo::Jpg).unwrap();
+        let original = save_image(&dir, &png, ConvertTo::Png).unwrap();
 
         assert!(first.ends_with("photo.jpg"));
         assert!(second.ends_with("photo_2.jpg"));
@@ -201,6 +249,28 @@ mod tests {
             ImageFormat::Jpeg
         );
         assert_eq!(std::fs::read(&original).unwrap(), png.bytes);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_from_a_folder_is_converted_from_disk_and_left_untouched() {
+        let dir = temp_dir("from-folder");
+        let source = dir.join("My Cat.webp");
+        let webp = images::tests::sample(8, 8, ImageFormat::WebP);
+        std::fs::write(&source, &webp).unwrap();
+
+        let loaded = images::inspect_file(&source, webp.clone()).unwrap();
+        assert_eq!(loaded.info.file_stem, "My Cat");
+        assert!(loaded.bytes.is_empty());
+
+        // Output folder = source folder: the new file sits next to the original.
+        let saved = save_image(&dir, &loaded, ConvertTo::Png).unwrap();
+        assert!(saved.ends_with("My Cat.png"));
+        assert_eq!(
+            image::guess_format(&std::fs::read(&saved).unwrap()).unwrap(),
+            ImageFormat::Png
+        );
+        assert_eq!(std::fs::read(&source).unwrap(), webp);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

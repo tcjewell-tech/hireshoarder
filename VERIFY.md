@@ -98,10 +98,53 @@ One polish pass against `DESIGN.md`: sticky save bar, one-row output folder, mes
 - Text contrast meets 4.5:1 in both themes (computed by hand from the token values, not measured by a tool).
 - The last tweak (file names break anywhere before wrapping) was not re-screenshotted.
 
+## Folder source (2026-12-13)
+
+The source can be a folder on this PC instead of a web page. The screen asks for the source first, the output folder second (ADR-012).
+
+### [verified]
+
+- `npm run lint` exit 0; `npm test` exit 0 (22 tests); `npm run build` exit 0; `cargo fmt --check`, `cargo clippy -- -D warnings` exit 0; `cargo test` exit 0 (27 passed, 1 ignored).
+- `npm run tauri build -- --bundles nsis` exit 0.
+- A scripted run against that release build, 14 checks, all passed:
+  - Headings read "1. Source" then "2. Output folder".
+  - The real Windows folder window opened from "Choose source folder…" and its answer was used.
+  - A folder holding a WebP, an AVIF, a JPG, a text file, a fake `.png` (HTML inside) and a subfolder with a PNG: "Found 3 images.", three previews drawn, tiles named after the files.
+  - Saving all three with JPG chosen wrote three JPEG files; the JPG was copied byte for byte; every file in the source folder was unchanged afterwards.
+  - Asking the backend for the subfolder's PNG, which the scan did not return, was refused.
+  - Switching back to Website cleared the results, and a real Wikipedia article still scanned (52 images).
+- Two screenshots of that run read by eye (start, and folder scanned and saved, dark theme): layout held, nothing overlapped.
+- The installer from that build was run silently over the installed copy: exit 0, and the installed program is the tested file except for the three-byte bundle-type marker the bundler writes. The installed copy was not started afterwards.
+
+### [asserted]
+
+- A source folder larger than the 1 GB budget loads, because only previews are kept in memory (follows from the code; the largest folder tried held three small files).
+- Output folder equal to the source folder is safe (unit-tested for one WebP; not run in the app).
+- Light theme and a narrow window look right with the new Source panel (same classes as before; not re-screenshotted).
+
+## Select by type (2026-12-15)
+
+Whole file types can be picked at once, and everything selected is saved in the chosen format (ADR-013).
+
+### [verified]
+
+- All seven checks exit 0: 24 frontend tests, 29 Rust tests. The internet test also passed.
+- `npm run tauri build -- --bundles nsis` exit 0.
+- A scripted run against that release build, 16 checks, all passed. New in it: one button per type with its count; picking JPG showed and ticked only the JPG; an AVIF, a JPG and a WebP saved with PNG chosen gave three real PNG files; the source folder was unchanged; on a real Wikipedia article, picking JPG ticked all 37 of 37.
+- Unit tests: a photo with a "turn me" tag comes out upright with its colour profile; an animated GIF is copied as is; JPG to JPG and PNG to PNG are byte for byte.
+- Two screenshots read by eye (one type picked, all types picked; dark theme, default window size).
+
+### [asserted]
+
+- Real phone photos convert correctly (the test used a generated image with the same tags).
+- The type buttons wrap properly in a narrow window and look right in the light theme.
+
 ## Never tested
 
 - The CI workflow on a pull request (only the push trigger has run).
-- The native "Choose folder" window (the script set the folder directly).
+- The native folder window operated by hand with mouse and keyboard (the folder-source run answered it with window messages).
+- Whether typing works straight after the folder window closes (a run with real keystrokes was started and stopped before that step).
+- A source folder with thousands of files, or one on a network share.
 - Keyboard-only use and screen-reader output.
 - Networks that require a proxy (proxies are deliberately not used).
 - Pages that need a login, block unknown apps, or build their images with JavaScript.

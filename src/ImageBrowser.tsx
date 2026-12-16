@@ -6,6 +6,9 @@ interface Props {
   images: ImageInfo[];
   thumbs: Record<string, string>;
   selected: Set<string>;
+  types: { type: string; count: number; picked: boolean }[];
+  typesDisabled: boolean;
+  onToggleType: (type: string) => void;
   hiddenCount: number;
   hideSmall: boolean;
   onHideSmallChange: (hide: boolean) => void;
@@ -67,10 +70,27 @@ function ImageBrowser(props: Props) {
         <button type="button" className="btn btn-ghost" onClick={props.onSelectNone} disabled={selectedCount === 0}>
           Select none
         </button>
+        <div className="row" role="group" aria-labelledby="types-label">
+          <span id="types-label">Select by type</span>
+          <div className="segmented">
+            {props.types.map(({ type, count, picked }) => (
+              <button
+                key={type}
+                type="button"
+                className="btn btn-ghost num"
+                aria-pressed={picked}
+                disabled={props.typesDisabled}
+                onClick={() => props.onToggleType(type)}
+              >
+                {type.toUpperCase()} ({count})
+              </button>
+            ))}
+          </div>
+        </div>
       </div>
 
       {images.length === 0 ? (
-        <p className="muted">Every image on this page is small. Untick "Hide small images" to see them.</p>
+        <p className="muted">Only small images here. Untick "Hide small images" to see them.</p>
       ) : view === "grid" ? (
         <ul className="grid">
           {images.map((image) => (

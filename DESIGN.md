@@ -51,18 +51,20 @@ Text fields and dropdowns use `.input`.
 
 ## Layout
 
-One screen, top to bottom in the order of use: Output folder, Find images, Images, Save. Width is capped by `--content-width`.
+One screen, top to bottom in the order of use: 1. Source, 2. Output folder, Images, Save. Width is capped by `--content-width`.
 
+- **Source:** a Website / Folder switch next to the heading. Website shows the address field and "Scan page"; Folder shows "Choose source folder…" and the chosen path. Switching clears the results.
 - **Output folder:** one row: heading, path (cut with an ellipsis, full path on hover), button.
+- **Select by type:** in the Images toolbar, one toggle per file type found, with its count. Picking types shows only those and ticks all their images. Disabled until loading is done.
 - **Save bar:** stuck to the bottom of the window, so saving never needs a scroll past the images. The button names what it will do ("Save 3 images").
-- **Messages sit where the action is:** scan errors under the address field, save results and save errors in the save bar.
+- **Messages sit where the action is:** scan errors in the Source panel, save results and save errors in the save bar.
 
 - **Grid:** tiles of `--thumb-size`, as many per row as fit. Each tile shows a checkbox, the preview, the file name in `--font-mono`, then dimensions and size with `.num`.
 - **List:** a table with Select, Preview (`--thumb-size-sm`), Name, Dimensions, Size, Format.
 - **Order:** largest image first, in both views.
 - **Selected:** the tile or row gets the `--color-selected` tint (tiles also an accent border). The checkbox is the control; colour is never the only signal.
 - **File names** in tiles are cut at two lines; the full name shows on hover.
-- **Primary button:** "Scan page" until images are showing, then "Save selected".
+- **Primary button:** "Scan page" (or "Choose source folder…") until images are showing, then "Save selected".
 
 ## States and motion
 

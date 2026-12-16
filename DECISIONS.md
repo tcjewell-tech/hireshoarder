@@ -65,6 +65,22 @@ Short records of choices that would otherwise surprise a future reader. Newest a
 
 ## ADR-011: Conversion rules
 
+*Which formats are converted was changed by ADR-013. The rest still holds.*
+
 **Decision:** Only WebP and AVIF are converted, to JPG (quality 92) or PNG as the user chooses. Every other format is written byte for byte. For JPG, transparent pixels are blended onto white. The saved extension follows the real file format, not the URL.
 **Why:** JPG has no transparency, and re-encoding a JPEG or PNG would lose quality or change the original for no benefit.
 **Consequence:** An animated WebP or AVIF is saved as its first frame only. SVG links are skipped at scan time.
+
+## ADR-012: A folder on this PC can be the source
+
+**Decision:** Owner-requested on 2026-12-13: the source is either a web page or a local folder, chosen first; the output folder is chosen second. A folder source lists the image files directly inside it (by file extension, subfolders not searched) and follows the same rules as a page for conversion (ADR-013) and safe names (ADR-003).
+**Why:** Converting WebP/AVIF files that are already on disk is the same job as converting ones from a page.
+**How:** For a folder, only the previews are kept in memory; each original is read again from disk when it is saved, so the 1 GB budget (ADR-010) does not limit folder size. A file is read only if the current folder scan returned its path. No new dependency.
+**Consequence:** If the output folder is the source folder, a converted `a.webp` lands next to it as `a.jpg`, and a selected JPG saved as JPG is copied as `name_2.jpg`. An image file with a wrong or missing extension is not listed. A file changed on disk between preview and save is saved as it is at save time.
+
+## ADR-013: Select by type, and everything selected is saved in the chosen format
+
+**Decision:** Owner-requested on 2026-12-15: images can be picked by file type, and every selected image is converted to the format under "Save as" (JPG or PNG). This replaces the "only WebP and AVIF" rule of ADR-011.
+**Exceptions, written byte for byte:** an original already in the chosen format, and an animated GIF (a still would lose the animation).
+**How:** Picking a type shows only the picked types and ticks all their images; unpicking unticks them. Types cannot be picked while images are still loading, because late ones would miss the tick. Because camera photos are now re-encoded, a photo's "turn me" tag is applied to the pixels and its RGB colour profile is carried over.
+**Consequence:** Saving PNG, GIF, BMP or TIFF as JPG loses some quality and all transparency; choose PNG to avoid that. To get JPG and PNG originals untouched, save each type in its own format. Converted files do not keep other metadata (date taken, camera, location).

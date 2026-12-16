@@ -34,9 +34,10 @@ One extra test needs the internet and is skipped by default. Run it by hand afte
 
 | File | Job |
 |---|---|
-| `src-tauri/src/lib.rs` | Tauri commands: `pick_output_folder`, `scan_page`, `load_image`, `thumbnail`, `save_images` |
+| `src-tauri/src/lib.rs` | Tauri commands: `pick_folder`, `scan_page`, `scan_folder`, `load_image`, `thumbnail`, `save_images` |
 | `src-tauri/src/net.rs` | All HTTP: URL checks, size caps, local-network block |
 | `src-tauri/src/scrape.rs` | Pure: image URLs out of HTML |
+| `src-tauri/src/folder.rs` | A folder on this PC as the source: list its image files, read one |
 | `src-tauri/src/images.rs` | Pure: detect, decode, preview, convert; the in-memory image cache |
 | `src-tauri/src/output.rs` | Safe file names and collision-safe writes |
 | `src/App.tsx`, `src/ImageBrowser.tsx` | The one screen and its grid/list |
