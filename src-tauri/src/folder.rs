@@ -1,4 +1,4 @@
-//! A folder on this PC as an image source. Files here are only ever read (ADR-003).
+//! A folder on this PC as an image source. Files are only read here; `recycle.rs` can remove one (ADR-014).
 
 use std::fs;
 use std::path::{Path, PathBuf};

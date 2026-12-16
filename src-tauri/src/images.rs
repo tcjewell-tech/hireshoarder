@@ -211,9 +211,22 @@ fn rgb_profile(bytes: &[u8], format: ImageFormat) -> Option<Vec<u8>> {
     (profile.get(16..20) == Some(b"RGB ")).then_some(profile)
 }
 
-fn is_animated_gif(bytes: &[u8]) -> bool {
-    GifDecoder::new(Cursor::new(bytes))
-        .is_ok_and(|gif| gif.into_frames().take(2).filter(Result::is_ok).count() > 1)
+/// Whether the file holds more than the one frame a conversion keeps.
+pub fn is_animated(bytes: &[u8], format: ImageFormat) -> bool {
+    match format {
+        ImageFormat::Gif => GifDecoder::new(Cursor::new(bytes))
+            .is_ok_and(|gif| gif.into_frames().take(2).filter(Result::is_ok).count() > 1),
+        // The extended WebP header has an animation flag.
+        ImageFormat::WebP => {
+            bytes.get(12..16) == Some(b"VP8X") && bytes.get(20).is_some_and(|flags| flags & 2 != 0)
+        }
+        // An AVIF sequence lists the brand "avis" in its first box, whose length comes first.
+        ImageFormat::Avif => bytes.first_chunk().is_some_and(|size| {
+            let end = bytes.len().min(u32::from_be_bytes(*size) as usize);
+            bytes[..end].chunks(4).skip(2).any(|brand| brand == b"avis")
+        }),
+        _ => false,
+    }
 }
 
 pub fn encode(image: &DynamicImage, format: ImageFormat) -> Result<Vec<u8>, String> {
@@ -309,7 +322,7 @@ pub fn output_file(
     if format == target {
         return Ok((Cow::Borrowed(bytes), extension));
     }
-    if format == ImageFormat::Gif && is_animated_gif(bytes) {
+    if format == ImageFormat::Gif && is_animated(bytes, format) {
         return Ok((Cow::Borrowed(bytes), "gif"));
     }
     let decoded = decode(bytes, format)?;
@@ -527,6 +540,20 @@ pub(crate) mod tests {
         let (bytes, ext) = output_file(&gif, ImageFormat::Gif, ConvertTo::Jpg).unwrap();
         assert_eq!(ext, "gif");
         assert_eq!(bytes.as_ref(), gif.as_slice());
+    }
+
+    #[test]
+    fn animated_webp_and_avif_are_recognised() {
+        let still = sample(4, 4, ImageFormat::WebP);
+        assert!(!is_animated(&still, ImageFormat::WebP));
+        let header = |flags| [b"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0".as_slice(), &[flags]].concat();
+        assert!(is_animated(&header(0b0001_0010), ImageFormat::WebP));
+        assert!(!is_animated(&header(0b0001_0000), ImageFormat::WebP));
+
+        assert!(!is_animated(SAMPLE_AVIF, ImageFormat::Avif));
+        let sequence = b"\0\0\0\x18ftypavif\0\0\0\0avisavif";
+        assert!(is_animated(sequence, ImageFormat::Avif));
+        assert!(!is_animated(b"", ImageFormat::Avif));
     }
 
     #[test]

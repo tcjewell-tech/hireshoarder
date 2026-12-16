@@ -2,10 +2,12 @@ pub mod folder;
 pub mod images;
 pub mod net;
 pub mod output;
+pub mod recycle;
 pub mod scrape;
 
 use std::path::{Path, PathBuf};
 
+use image::ImageFormat;
 use images::{ConvertTo, ImageCache, ImageInfo, LoadedImage, Source};
 use serde::Serialize;
 use tauri::State;
@@ -137,6 +139,10 @@ pub struct SaveOutcome {
     pub url: String,
     pub path: Option<String>,
     pub error: Option<String>,
+    /// The original was moved to the Recycle Bin.
+    pub recycled: bool,
+    /// Why an original that should have been moved is still there.
+    pub kept: Option<String>,
 }
 
 /// Writes one loaded image into `dir` under a name that does not exist yet,
@@ -160,13 +166,30 @@ pub fn save_image(
         .map_err(|err| format!("Could not save: {err}"))
 }
 
+/// Moves the WebP or AVIF original of a saved image to the Recycle Bin (ADR-014).
+/// `Ok(false)`: there is nothing to move (another format, or a download).
+fn recycle_original(image: &LoadedImage) -> Result<bool, String> {
+    let replaced = matches!(image.format, ImageFormat::WebP | ImageFormat::Avif);
+    let Some(path) = image.file.as_deref().filter(|_| replaced) else {
+        return Ok(false);
+    };
+    let original = folder::read_file(path, net::MAX_IMAGE_BYTES)?;
+    if images::is_animated(&original, image.format) {
+        return Err("it is animated, and only its first frame was saved".into());
+    }
+    recycle::recycle(path).map(|()| true)
+}
+
 /// Saves the chosen images into the output folder. One failure does not stop the rest.
+/// With `recycle_originals`, each WebP or AVIF file of the source folder is moved to the
+/// Recycle Bin once its converted copy is written.
 #[tauri::command]
 async fn save_images(
     cache: State<'_, ImageCache>,
     urls: Vec<String>,
     folder: String,
     convert_to: ConvertTo,
+    recycle_originals: bool,
 ) -> Result<Vec<SaveOutcome>, String> {
     let dir = Path::new(&folder).to_path_buf();
     if !dir.is_dir() {
@@ -180,12 +203,27 @@ async fn save_images(
             .map(|(image, url)| {
                 let result = image
                     .ok_or_else(|| "Image is not loaded. Scan again.".to_string())
-                    .and_then(|image| save_image(&dir, &image, convert_to));
-                let (path, error) = match result {
-                    Ok(path) => (Some(path), None),
-                    Err(error) => (None, Some(error)),
+                    .and_then(|image| Ok((save_image(&dir, &image, convert_to)?, image)));
+                let mut outcome = SaveOutcome {
+                    url,
+                    path: None,
+                    error: None,
+                    recycled: false,
+                    kept: None,
                 };
-                SaveOutcome { url, path, error }
+                match result {
+                    Ok((path, image)) => {
+                        outcome.path = Some(path);
+                        if recycle_originals {
+                            match recycle_original(&image) {
+                                Ok(recycled) => outcome.recycled = recycled,
+                                Err(reason) => outcome.kept = Some(reason),
+                            }
+                        }
+                    }
+                    Err(error) => outcome.error = Some(error),
+                }
+                outcome
             })
             .collect()
     })
@@ -214,7 +252,6 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use image::ImageFormat;
 
     pub(crate) fn temp_dir(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("hireshoard-{}-{name}", std::process::id()));
@@ -271,6 +308,31 @@ mod tests {
             ImageFormat::Png
         );
         assert_eq!(std::fs::read(&source).unwrap(), webp);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn only_still_webp_and_avif_files_from_a_folder_are_recycled() {
+        let dir = temp_dir("recycle-rules");
+        let path = dir.join("photo.jpg");
+        let jpg = images::tests::sample(8, 8, ImageFormat::Jpeg);
+        std::fs::write(&path, &jpg).unwrap();
+        let from_folder = images::inspect_file(&path, jpg).unwrap();
+        assert_eq!(recycle_original(&from_folder), Ok(false));
+
+        let webp = images::tests::sample(8, 8, ImageFormat::WebP);
+        let download = images::inspect("https://example.com/a.webp", webp.clone()).unwrap();
+        assert_eq!(recycle_original(&download), Ok(false));
+
+        let path = dir.join("moving.webp");
+        let animated = images::inspect_file(&path, webp).unwrap();
+        std::fs::write(&path, b"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0\x02").unwrap();
+        assert!(
+            recycle_original(&animated)
+                .unwrap_err()
+                .contains("animated")
+        );
+        assert!(path.exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

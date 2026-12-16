@@ -7,6 +7,7 @@ import type { ImageInfo, SaveOutcome } from "./types";
 
 const FOLDER_KEY = "outputFolder";
 const CONVERT_KEY = "convertTo";
+const RECYCLE_KEY = "recycleOriginals";
 type ConvertTo = "jpg" | "png";
 /** Where images come from: a web page, or a folder on this PC. */
 type Source = "web" | "folder";
@@ -41,13 +42,16 @@ function App() {
   const [convertTo, setConvertTo] = useState<ConvertTo>(() =>
     localStorage.getItem(CONVERT_KEY) === "png" ? "png" : "jpg",
   );
+  const [recycleOriginals, setRecycleOriginals] = useState(() => localStorage.getItem(RECYCLE_KEY) === "true");
   const [saving, setSaving] = useState(false);
   const [saveResult, setSaveResult] = useState<{ text: string; failed: boolean } | null>(null);
   // Results of an older scan that finish late must not land in the current one.
   const scanId = useRef(0);
 
   const isSmall = (image: ImageInfo) => Math.max(image.width, image.height) < SMALL_IMAGE_PX;
-  const ofPickedTypes = images.filter((image) => pickedTypes.size === 0 || pickedTypes.has(image.extension));
+  // A picked type can disappear when its originals go to the Recycle Bin.
+  const typeFilterOn = images.some((image) => pickedTypes.has(image.extension));
+  const ofPickedTypes = images.filter((image) => !typeFilterOn || pickedTypes.has(image.extension));
   const isShown = (image: ImageInfo) => !(hideSmall && isSmall(image));
   const visible = ofPickedTypes.filter(isShown).sort((a, b) => b.width * b.height - a.width * a.height);
   const types = [...new Set(images.map((image) => image.extension))].sort().map((type) => ({
@@ -128,13 +132,24 @@ function App() {
     setSaveResult(null);
     setSaving(true);
     try {
-      const outcomes = await invoke<SaveOutcome[]>("save_images", { urls: toSave, folder, convertTo });
+      const outcomes = await invoke<SaveOutcome[]>("save_images", {
+        urls: toSave,
+        folder,
+        convertTo,
+        recycleOriginals: source === "folder" && recycleOriginals,
+      });
       const failed = outcomes.filter((outcome) => outcome.error);
+      const kept = outcomes.filter((outcome) => outcome.kept);
+      const recycled = new Set(outcomes.filter((outcome) => outcome.recycled).map((outcome) => outcome.url));
+      // Their files are gone from the source folder, so they cannot be saved again.
+      setImages((prev) => prev.filter((image) => !recycled.has(image.url)));
       const saved = new Set(outcomes.filter((outcome) => outcome.path).map((outcome) => outcome.url));
       setSelected((prev) => new Set([...prev].filter((url) => !saved.has(url))));
       setSaveResult({
         text:
           `Saved ${plural(saved.size, "file")}.` +
+          (recycled.size ? ` Moved ${plural(recycled.size, "original")} to the Recycle Bin.` : "") +
+          (kept.length ? ` Kept ${plural(kept.length, "original")}: ${kept[0].kept}.` : "") +
           (failed.length ? ` ${failed.length} failed: ${failed[0].error}` : ""),
         failed: failed.length > 0,
       });
@@ -172,6 +187,8 @@ function App() {
   let status = web ? "Paste the address of a page to list its images." : "Choose a folder to list its images.";
   if (loading) {
     status = `Loading ${progress.done} of ${progress.total}…`;
+  } else if (progress && images.length === 0 && saveResult) {
+    status = "No images left to save. The originals are in the Recycle Bin.";
   } else if (progress) {
     status =
       `Found ${plural(images.length, "image")}.` +
@@ -285,23 +302,26 @@ function App() {
         </button>
       </section>
 
-      {images.length > 0 && (
+      {/* The save bar outlives the last image, so the result of the save stays readable. */}
+      {(images.length > 0 || saveResult) && (
         <>
-          <ImageBrowser
-            images={visible}
-            thumbs={thumbs}
-            selected={selected}
-            types={types}
-            // Images still loading would miss the tick, so types wait until all are in.
-            typesDisabled={loading}
-            onToggleType={toggleType}
-            hiddenCount={ofPickedTypes.length - visible.length}
-            hideSmall={hideSmall}
-            onHideSmallChange={setHideSmall}
-            onToggle={toggle}
-            onSelectAll={() => setSelected(new Set(visible.map((image) => image.url)))}
-            onSelectNone={() => setSelected(new Set())}
-          />
+          {images.length > 0 && (
+            <ImageBrowser
+              images={visible}
+              thumbs={thumbs}
+              selected={selected}
+              types={types}
+              // Images still loading would miss the tick, so types wait until all are in.
+              typesDisabled={loading}
+              onToggleType={toggleType}
+              hiddenCount={ofPickedTypes.length - visible.length}
+              hideSmall={hideSmall}
+              onHideSmallChange={setHideSmall}
+              onToggle={toggle}
+              onSelectAll={() => setSelected(new Set(visible.map((image) => image.url)))}
+              onSelectNone={() => setSelected(new Set())}
+            />
+          )}
 
           {/* Sticks to the bottom of the window so saving never needs a scroll past the grid. */}
           <section className="savebar" aria-label="Save">
@@ -320,6 +340,20 @@ function App() {
                 <option value="png">PNG</option>
               </select>
             </label>
+            {!web && (
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={recycleOriginals}
+                  disabled={saving}
+                  onChange={(event) => {
+                    setRecycleOriginals(event.currentTarget.checked);
+                    localStorage.setItem(RECYCLE_KEY, String(event.currentTarget.checked));
+                  }}
+                />
+                Move WebP and AVIF originals to Recycle Bin
+              </label>
+            )}
             <p className={saveResult?.failed ? "error savebar-status" : "muted savebar-status"} role="status">
               {saveResult?.text || (!folder && "Choose an output folder first.")}
             </p>

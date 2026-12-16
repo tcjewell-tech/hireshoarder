@@ -6,7 +6,7 @@ What it does:
 
 1. Choose a source: paste a web page address and scan it, or choose a folder on this PC. The app lists every image it finds, largest first, as a grid or a list.
 2. Choose an output folder.
-3. Tick the ones you want, or pick whole file types under "Select by type", and save them as JPG or PNG. Images already in that format, and animated GIFs, are copied untouched. Existing files are never overwritten (`photo.jpg`, `photo_2.jpg`, ...).
+3. Tick the ones you want, or pick whole file types under "Select by type", and save them as JPG or PNG. Images already in that format, and animated GIFs, are copied untouched. With a folder source, you can also have the WebP and AVIF originals moved to the Recycle Bin once they are converted. Existing files are never overwritten (`photo.jpg`, `photo_2.jpg`, ...).
 
 Pages that build their images with JavaScript after loading will show few or no results.
 

@@ -139,6 +139,24 @@ Whole file types can be picked at once, and everything selected is saved in the 
 - Real phone photos convert correctly (the test used a generated image with the same tags).
 - The type buttons wrap properly in a narrow window and look right in the light theme.
 
+## Originals to the Recycle Bin (2026-12-15)
+
+With a folder source, converted WebP and AVIF originals can be moved to the Recycle Bin (ADR-014).
+
+### [verified]
+
+- All seven checks exit 0: 26 frontend tests, 32 Rust tests. Both skipped-by-default tests also passed when run by hand.
+- `npm run tauri build -- --bundles nsis` exit 0.
+- A scripted run against that release build, 20 checks, all passed. New in it: the checkbox starts unticked; with it ticked, saving a WebP, an AVIF and a JPG as PNG wrote three PNG files and removed only the WebP and AVIF from the source folder; the other files there were unchanged; the moved images left the list; a website source has no checkbox. Both originals were then found in the Recycle Bin.
+- On a network path, Windows erased a dummy file for good with no error and no confirmation box, with or without its warning flag. With the app's drive check in place the same file was kept.
+- Unit tests: a JPG original, a download and an animated WebP are never moved.
+- Two screenshots read by eye (before and after saving; dark theme, default window size).
+
+### [asserted]
+
+- A USB stick is refused like a network path (Windows reports a different drive type for it; no file was deleted on one).
+- Animated AVIF is recognised (tested with a hand-made file header, not a real file).
+
 ## Never tested
 
 - The CI workflow on a pull request (only the push trigger has run).

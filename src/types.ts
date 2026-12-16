@@ -13,4 +13,8 @@ export interface SaveOutcome {
   url: string;
   path: string | null;
   error: string | null;
+  /** The original was moved to the Recycle Bin. */
+  recycled: boolean;
+  /** Why an original that should have been moved is still there. */
+  kept: string | null;
 }

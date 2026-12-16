@@ -177,7 +177,7 @@ test("saves only the selected images into the chosen folder", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Save 1 image" }));
 
   expect(await screen.findByText("Saved 1 file.")).toBeInTheDocument();
-  expect(save).toHaveBeenCalledWith({ urls: [BIG.url], folder: "Hoard", convertTo: "jpg" });
+  expect(save).toHaveBeenCalledWith({ urls: [BIG.url], folder: "Hoard", convertTo: "jpg", recycleOriginals: false });
   expect(screen.getByRole("checkbox", { name: /big\.jpg/ })).not.toBeChecked();
 });
 
@@ -194,7 +194,7 @@ test("the conversion format can be switched to PNG and is remembered", async () 
   fireEvent.click(screen.getByRole("button", { name: "Save 1 image" }));
 
   await vi.waitFor(() =>
-    expect(save).toHaveBeenCalledWith({ urls: [BIG.url], folder: "Hoard", convertTo: "png" }),
+    expect(save).toHaveBeenCalledWith({ urls: [BIG.url], folder: "Hoard", convertTo: "png", recycleOriginals: false }),
   );
   expect(localStorage.getItem("convertTo")).toBe("png");
 });
@@ -240,7 +240,7 @@ test("picking types shows only those and ticks them all", async () => {
   expect(screen.getByText(/2 of 2 images selected · 1 small hidden/)).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Save 2 images" }));
   await vi.waitFor(() =>
-    expect(save).toHaveBeenCalledWith({ urls: [AVIF.url, MEDIUM.url], folder: "Hoard", convertTo: "jpg" }),
+    expect(save).toHaveBeenCalledWith({ urls: [AVIF.url, MEDIUM.url], folder: "Hoard", convertTo: "jpg", recycleOriginals: false }),
   );
 
   // Unpicking unticks that type; with none picked every type is shown again.
@@ -325,4 +325,71 @@ test("a failed scan shows the error", async () => {
   scan("example.com");
 
   expect(await screen.findByRole("alert")).toHaveTextContent("could not connect");
+});
+
+test("moving originals to the Recycle Bin is opt-in, and moved images leave the list", async () => {
+  localStorage.setItem("outputFolder", "Hoard");
+  const CAT: ImageInfo = { ...BIG, url: "In/cat.webp", fileStem: "cat", extension: "webp" };
+  const DOG: ImageInfo = { ...BIG, url: "In/dog.webp", fileStem: "dog", extension: "webp" };
+  const JPG: ImageInfo = { ...BIG, url: "In/plain.jpg", fileStem: "plain" };
+  const save = vi.fn(({ urls }: Record<string, unknown>) =>
+    (urls as string[]).map((url) => ({
+      url,
+      path: "Hoard/x.jpg",
+      error: null,
+      recycled: url === CAT.url,
+      kept: url === DOG.url ? "it is animated" : null,
+    })),
+  );
+  backend({
+    ...scanAnswers([CAT, DOG, JPG]),
+    pick_folder: () => "In",
+    scan_folder: () => [CAT.url, DOG.url, JPG.url],
+    save_images: save,
+  });
+  render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "Folder" }));
+  fireEvent.click(screen.getByRole("button", { name: "Choose source folder…" }));
+  await screen.findByText("Found 3 images.");
+
+  const option = screen.getByRole("checkbox", { name: "Move WebP and AVIF originals to Recycle Bin" });
+  expect(option).not.toBeChecked();
+  fireEvent.click(option);
+  fireEvent.click(screen.getByRole("button", { name: "WEBP (2)" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save 2 images" }));
+
+  expect(
+    await screen.findByText("Saved 2 files. Moved 1 original to the Recycle Bin. Kept 1 original: it is animated."),
+  ).toBeInTheDocument();
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({ recycleOriginals: true }));
+  expect(screen.queryByRole("checkbox", { name: /cat\.webp/ })).not.toBeInTheDocument();
+  expect(screen.getByRole("checkbox", { name: /dog\.webp/ })).toBeInTheDocument();
+  expect(localStorage.getItem("recycleOriginals")).toBe("true");
+
+  // A website has no originals on this PC.
+  fireEvent.click(screen.getByRole("button", { name: "Website" }));
+  scan();
+  await screen.findByText("Found 3 images.");
+  expect(screen.queryByRole("checkbox", { name: /Recycle Bin/ })).not.toBeInTheDocument();
+});
+
+test("the save result stays readable when every original was moved", async () => {
+  localStorage.setItem("outputFolder", "Hoard");
+  localStorage.setItem("recycleOriginals", "true");
+  const CAT: ImageInfo = { ...BIG, url: "In/cat.webp", fileStem: "cat", extension: "webp" };
+  backend({
+    ...scanAnswers([CAT]),
+    pick_folder: () => "In",
+    scan_folder: () => [CAT.url],
+    save_images: () => [{ url: CAT.url, path: "Hoard/cat.jpg", error: null, recycled: true, kept: null }],
+  });
+  render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "Folder" }));
+  fireEvent.click(screen.getByRole("button", { name: "Choose source folder…" }));
+  await screen.findByText("Found 1 image.");
+  fireEvent.click(screen.getByRole("button", { name: "Select all" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save 1 image" }));
+
+  expect(await screen.findByText("Saved 1 file. Moved 1 original to the Recycle Bin.")).toBeInTheDocument();
+  expect(screen.getByText(/No images left to save/)).toBeInTheDocument();
 });

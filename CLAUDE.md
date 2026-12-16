@@ -28,7 +28,7 @@ Rust, from `src-tauri/` (run `npm run build` first: Tauri needs `dist/` to compi
 
 All seven checks must pass before a commit. CI runs the same seven.
 
-One extra test needs the internet and is skipped by default. Run it by hand after touching `net.rs`, `scrape.rs` or the save path: `cargo test -- --ignored --nocapture`.
+Two extra tests are skipped by default: one needs the internet, one puts a tiny file in the Recycle Bin. Run them by hand after touching `net.rs`, `scrape.rs`, `recycle.rs` or the save path: `cargo test -- --ignored --nocapture`.
 
 ## Where things live
 
@@ -39,6 +39,7 @@ One extra test needs the internet and is skipped by default. Run it by hand afte
 | `src-tauri/src/scrape.rs` | Pure: image URLs out of HTML |
 | `src-tauri/src/folder.rs` | A folder on this PC as the source: list its image files, read one |
 | `src-tauri/src/images.rs` | Pure: detect, decode, preview, convert; the in-memory image cache |
+| `src-tauri/src/recycle.rs` | Moves a converted original to the Recycle Bin (the only `unsafe` code) |
 | `src-tauri/src/output.rs` | Safe file names and collision-safe writes |
 | `src/App.tsx`, `src/ImageBrowser.tsx` | The one screen and its grid/list |
 | `src/format.ts` | Pure display helpers |

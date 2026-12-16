@@ -16,6 +16,8 @@ Short records of choices that would otherwise surprise a future reader. Newest a
 
 ## ADR-003: Local output folder, collision-safe writes, originals untouched
 
+*ADR-014 adds one opt-in exception to "never deleted".*
+
 **Decision:** Output goes to a user-chosen local folder. If a filename already exists, the new file gets a numeric suffix (`name_2.jpg`, `name_3.jpg`). Source files are never modified, moved or deleted.
 **Why:** A tool that hoards images must never lose one.
 **Consequence:** Every write path goes through one collision-safe writer in Rust. No overwrite option in v1.0.
@@ -84,3 +86,11 @@ Short records of choices that would otherwise surprise a future reader. Newest a
 **Exceptions, written byte for byte:** an original already in the chosen format, and an animated GIF (a still would lose the animation).
 **How:** Picking a type shows only the picked types and ticks all their images; unpicking unticks them. Types cannot be picked while images are still loading, because late ones would miss the tick. Because camera photos are now re-encoded, a photo's "turn me" tag is applied to the pixels and its RGB colour profile is carried over.
 **Consequence:** Saving PNG, GIF, BMP or TIFF as JPG loses some quality and all transparency; choose PNG to avoid that. To get JPG and PNG originals untouched, save each type in its own format. Converted files do not keep other metadata (date taken, camera, location).
+
+## ADR-014: Converted WebP and AVIF originals can go to the Recycle Bin
+
+**Decision:** Owner-requested on 2026-12-15: with a folder source, a checkbox in the save bar moves each WebP or AVIF original to the Recycle Bin once its converted copy is written. Off until ticked, then remembered.
+**Why the Recycle Bin:** conversion loses quality, transparency (JPG) and metadata, so a mistake must be reversible.
+**Kept, with the reason shown:** animated files (only their first frame is converted), and files on a network folder or USB stick. Those have no Recycle Bin, and Windows erases files there for good without an error, so the app checks the drive type first. JPG, PNG and other originals are never moved.
+**How:** `recycle.rs` calls the Windows function directly, which needs no new dependency. It holds the app's only `unsafe` code.
+**Consequence:** If the owner has turned the Recycle Bin off for a drive in Windows, files there are erased for good.
