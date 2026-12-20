@@ -5,10 +5,11 @@ pub mod output;
 pub mod recycle;
 pub mod scrape;
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 use image::ImageFormat;
-use images::{ConvertTo, ImageCache, ImageInfo, LoadedImage, Source};
+use images::{ConvertTo, ImageCache, LoadedImage, Source};
 use serde::Serialize;
 use tauri::State;
 use tauri_plugin_dialog::DialogExt;
@@ -17,11 +18,16 @@ use tauri_plugin_dialog::DialogExt;
 /// Returns `None` if the user cancels.
 #[tauri::command]
 async fn pick_folder(app: tauri::AppHandle) -> Option<String> {
-    app.dialog()
-        .file()
-        .blocking_pick_folder()
-        .and_then(|folder| folder.into_path().ok())
-        .map(|path| path.to_string_lossy().into_owned())
+    tauri::async_runtime::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .blocking_pick_folder()
+            .and_then(|folder| folder.into_path().ok())
+            .map(|path| path.to_string_lossy().into_owned())
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 /// Loads a web page and returns the image URLs found in it.
@@ -42,18 +48,26 @@ async fn scan_page(
         .content_type
         .as_deref()
         .is_some_and(|kind| kind.starts_with("image/"));
-    let urls = if is_image {
-        vec![page.url.into()]
+    let candidates = if is_image {
+        vec![scrape::candidate_for_url(page.url)]
     } else {
-        scrape::extract_image_urls(&String::from_utf8_lossy(&page.bytes), &page.url)
+        scrape::extract_image_candidates(&String::from_utf8_lossy(&page.bytes), &page.url)
     };
     // Images may come from the local network only if the page itself did.
     // That is judged by the server the page was really fetched from, after any redirects.
     let source = Source::Web {
         allow_private: page.from_local_network,
     };
-    cache.start_scan(source, &urls);
-    Ok(urls)
+    cache.start_scan_candidates(
+        source,
+        candidates
+            .iter()
+            .map(|candidate| (candidate.url.clone(), candidate.fallbacks.clone())),
+    );
+    Ok(candidates
+        .into_iter()
+        .map(|candidate| candidate.url)
+        .collect())
 }
 
 /// Lists the image files directly inside a folder on this PC, as full paths.
@@ -72,65 +86,101 @@ async fn scan_folder(cache: State<'_, ImageCache>, folder: String) -> Result<Vec
     Ok(paths)
 }
 
-/// Loads one image of the current scan (a download, or a file of the scanned folder), checks it
-/// and keeps it for previewing and saving. `url` is the address or file path the scan returned.
-/// Returns `None` when it turned out not to be an image (a web page, an unsupported format).
+const STALE_SCAN_ERROR: &str = "This image is not part of the current scan.";
+const IMAGE_FAILED_ERROR: &str = "Image processing failed.";
+
+async fn fetch_best_web_candidate(
+    http: &net::Http,
+    cache: &ImageCache,
+    key: &str,
+    fallbacks: &[String],
+    allow_private: bool,
+) -> Result<Option<images::Inspected>, String> {
+    let mut saw_non_image = false;
+    let mut last_err = None;
+    for candidate_url in std::iter::once(key).chain(fallbacks.iter().map(String::as_str)) {
+        if cache.scan_permits(key).is_none() {
+            return Err(STALE_SCAN_ERROR.into());
+        }
+        let target = match net::parse_http_url(candidate_url) {
+            Ok(url) => url,
+            Err(err) => {
+                last_err = Some(err);
+                continue;
+            }
+        };
+        let download = match http
+            .fetch(target, net::MAX_IMAGE_BYTES, allow_private)
+            .await
+        {
+            Ok(download) => download,
+            Err(err) => {
+                last_err = Some(err);
+                continue;
+            }
+        };
+        // A new scan may have started while this one downloaded.
+        if cache.scan_permits(key).is_none() {
+            return Err(STALE_SCAN_ERROR.into());
+        }
+        // Decoding is CPU work, so it runs off the async threads.
+        let key_owned = key.to_string();
+        let candidate_owned = candidate_url.to_string();
+        let inspected = tauri::async_runtime::spawn_blocking(move || {
+            images::inspect_if_supported_as(&key_owned, &candidate_owned, download.bytes)
+        })
+        .await
+        .map_err(|_| IMAGE_FAILED_ERROR.to_string())?;
+        match inspected {
+            Ok(Some(inspected)) => return Ok(Some(inspected)),
+            Ok(None) => saw_non_image = true,
+            Err(err) => last_err = Some(err),
+        }
+    }
+    if saw_non_image {
+        Ok(None)
+    } else {
+        Err(last_err.unwrap_or_else(|| IMAGE_FAILED_ERROR.into()))
+    }
+}
+
+/// Loads one image of the current scan (a download, or a file of the scanned folder), checks it,
+/// caches it for saving, and returns its metadata plus preview in one binary response.
+/// `url` is the address or file path the scan returned.
+/// Returns an empty response when it turned out not to be an image (a web page, an unsupported format).
 #[tauri::command]
 async fn load_image(
     http: State<'_, net::Http>,
     cache: State<'_, ImageCache>,
     url: String,
-) -> Result<Option<ImageInfo>, String> {
-    const STALE: &str = "This image is not part of the current scan.";
-    const FAILED: &str = "Image processing failed.";
+) -> Result<tauri::ipc::Response, String> {
     // Only what the current scan returned is loaded, with that scan's reach.
-    let (bytes, file) = match cache.scan_permits(&url).ok_or(STALE)? {
+    let (source, fallbacks) = cache.scan_candidates(&url).ok_or(STALE_SCAN_ERROR)?;
+    let inspected = match source {
         Source::Web { allow_private } => {
-            let target = net::parse_http_url(&url)?;
-            let download = http
-                .fetch(target, net::MAX_IMAGE_BYTES, allow_private)
-                .await?;
-            (download.bytes, None)
+            fetch_best_web_candidate(&http, &cache, &url, &fallbacks, allow_private).await?
         }
         Source::Folder => {
+            // Reading and decoding run together on a single blocking task.
             let path = PathBuf::from(&url);
-            let from = path.clone();
-            let bytes = tauri::async_runtime::spawn_blocking(move || {
-                folder::read_file(&from, net::MAX_IMAGE_BYTES)
+            tauri::async_runtime::spawn_blocking(move || {
+                let bytes = folder::read_file(&path, net::MAX_IMAGE_BYTES)?;
+                images::inspect_file_if_supported(&path, bytes)
             })
             .await
-            .map_err(|_| FAILED.to_string())??;
-            (bytes, Some(path))
+            .map_err(|_| IMAGE_FAILED_ERROR.to_string())??
         }
     };
-    // A new scan may have started while this one loaded.
+    let Some(inspected) = inspected else {
+        return Ok(tauri::ipc::Response::new(Vec::new()));
+    };
+    // A new scan may have started while this one decoded.
     if cache.scan_permits(&url).is_none() {
-        return Err(STALE.into());
+        return Err(STALE_SCAN_ERROR.into());
     }
-    if !images::is_supported_image(&bytes) {
-        return Ok(None);
-    }
-    // Decoding is CPU work, so it runs off the async threads.
-    let key = url.clone();
-    let loaded = tauri::async_runtime::spawn_blocking(move || match file {
-        Some(path) => images::inspect_file(&path, bytes),
-        None => images::inspect(&key, bytes),
-    })
-    .await
-    .map_err(|_| FAILED.to_string())??;
-    let info = loaded.info.clone();
-    cache.insert(loaded)?;
-    Ok(Some(info))
-}
-
-/// PNG preview of an image loaded with `load_image`.
-#[tauri::command]
-async fn thumbnail(
-    cache: State<'_, ImageCache>,
-    url: String,
-) -> Result<tauri::ipc::Response, String> {
-    let image = cache.get(&url).ok_or("Image is not loaded.")?;
-    Ok(tauri::ipc::Response::new(image.thumbnail.clone()))
+    let payload = images::encode_loaded_image(&inspected.image.info, &inspected.preview);
+    cache.insert(inspected.image)?;
+    Ok(tauri::ipc::Response::new(payload))
 }
 
 #[derive(Debug, Serialize)]
@@ -145,6 +195,25 @@ pub struct SaveOutcome {
     pub kept: Option<String>,
 }
 
+fn read_original(image: &LoadedImage) -> Result<Cow<'_, [u8]>, String> {
+    match &image.file {
+        Some(path) => folder::read_file(path, net::MAX_IMAGE_BYTES).map(Cow::Owned),
+        None => Ok(Cow::Borrowed(&image.bytes)),
+    }
+}
+
+fn write_converted(
+    dir: &Path,
+    image: &LoadedImage,
+    original: &[u8],
+    convert_to: ConvertTo,
+) -> Result<String, String> {
+    let (bytes, extension) = images::output_file(original, image.format, convert_to)?;
+    output::write_new_file(dir, &image.info.file_stem, extension, &bytes)
+        .map(|path| path.to_string_lossy().into_owned())
+        .map_err(|err| format!("Could not save: {err}"))
+}
+
 /// Writes one loaded image into `dir` under a name that does not exist yet,
 /// converting it to the chosen format on the way.
 pub fn save_image(
@@ -152,29 +221,19 @@ pub fn save_image(
     image: &LoadedImage,
     convert_to: ConvertTo,
 ) -> Result<String, String> {
-    let from_disk;
-    let original = match &image.file {
-        Some(path) => {
-            from_disk = folder::read_file(path, net::MAX_IMAGE_BYTES)?;
-            &from_disk
-        }
-        None => &image.bytes,
-    };
-    let (bytes, extension) = images::output_file(original, image.format, convert_to)?;
-    output::write_new_file(dir, &image.info.file_stem, extension, &bytes)
-        .map(|path| path.to_string_lossy().into_owned())
-        .map_err(|err| format!("Could not save: {err}"))
+    let original = read_original(image)?;
+    write_converted(dir, image, &original, convert_to)
 }
 
-/// Moves the WebP or AVIF original of a saved image to the Recycle Bin (ADR-014).
+/// Moves the WebP or AVIF original of a saved image to the Recycle Bin (ADR-014),
+/// reusing the `original` bytes already read during saving.
 /// `Ok(false)`: there is nothing to move (another format, or a download).
-fn recycle_original(image: &LoadedImage) -> Result<bool, String> {
+fn recycle_original_bytes(image: &LoadedImage, original: &[u8]) -> Result<bool, String> {
     let replaced = matches!(image.format, ImageFormat::WebP | ImageFormat::Avif);
     let Some(path) = image.file.as_deref().filter(|_| replaced) else {
         return Ok(false);
     };
-    let original = folder::read_file(path, net::MAX_IMAGE_BYTES)?;
-    if images::is_animated(&original, image.format) {
+    if images::is_animated(original, image.format) {
         return Err("it is animated, and only its first frame was saved".into());
     }
     recycle::recycle(path).map(|()| true)
@@ -195,15 +254,12 @@ async fn save_images(
     if !dir.is_dir() {
         return Err(format!("The output folder does not exist: {folder}"));
     }
-    let images: Vec<_> = urls.into_iter().map(|url| (cache.get(&url), url)).collect();
+    let images = cache.get_many(urls);
     // Converting and writing is slow work, so it runs off the async threads.
     tauri::async_runtime::spawn_blocking(move || {
         images
             .into_iter()
             .map(|(image, url)| {
-                let result = image
-                    .ok_or_else(|| "Image is not loaded. Scan again.".to_string())
-                    .and_then(|image| Ok((save_image(&dir, &image, convert_to)?, image)));
                 let mut outcome = SaveOutcome {
                     url,
                     path: None,
@@ -211,11 +267,22 @@ async fn save_images(
                     recycled: false,
                     kept: None,
                 };
-                match result {
-                    Ok((path, image)) => {
+                let Some(image) = image else {
+                    outcome.error = Some("Image is not loaded. Scan again.".to_string());
+                    return outcome;
+                };
+                let original = match read_original(&image) {
+                    Ok(bytes) => bytes,
+                    Err(error) => {
+                        outcome.error = Some(error);
+                        return outcome;
+                    }
+                };
+                match write_converted(&dir, &image, &original, convert_to) {
+                    Ok(path) => {
                         outcome.path = Some(path);
                         if recycle_originals {
-                            match recycle_original(&image) {
+                            match recycle_original_bytes(&image, &original) {
                                 Ok(recycled) => outcome.recycled = recycled,
                                 Err(reason) => outcome.kept = Some(reason),
                             }
@@ -242,7 +309,6 @@ pub fn run() {
             scan_page,
             scan_folder,
             load_image,
-            thumbnail,
             save_images
         ])
         .run(tauri::generate_context!())
@@ -267,12 +333,14 @@ mod tests {
             "https://example.com/photo.avif",
             images::tests::SAMPLE_AVIF.to_vec(),
         )
-        .unwrap();
+        .unwrap()
+        .image;
         let png = images::inspect(
             "https://example.com/photo.png",
             images::tests::sample(8, 8, ImageFormat::Png),
         )
-        .unwrap();
+        .unwrap()
+        .image;
 
         let first = save_image(&dir, &avif, ConvertTo::Jpg).unwrap();
         let second = save_image(&dir, &avif, ConvertTo::Jpg).unwrap();
@@ -296,7 +364,7 @@ mod tests {
         let webp = images::tests::sample(8, 8, ImageFormat::WebP);
         std::fs::write(&source, &webp).unwrap();
 
-        let loaded = images::inspect_file(&source, webp.clone()).unwrap();
+        let loaded = images::inspect_file(&source, webp.clone()).unwrap().image;
         assert_eq!(loaded.info.file_stem, "My Cat");
         assert!(loaded.bytes.is_empty());
 
@@ -317,23 +385,133 @@ mod tests {
         let path = dir.join("photo.jpg");
         let jpg = images::tests::sample(8, 8, ImageFormat::Jpeg);
         std::fs::write(&path, &jpg).unwrap();
-        let from_folder = images::inspect_file(&path, jpg).unwrap();
-        assert_eq!(recycle_original(&from_folder), Ok(false));
+        let from_folder = images::inspect_file(&path, jpg).unwrap().image;
+        assert_eq!(recycle_original_bytes(&from_folder, b""), Ok(false));
 
         let webp = images::tests::sample(8, 8, ImageFormat::WebP);
-        let download = images::inspect("https://example.com/a.webp", webp.clone()).unwrap();
-        assert_eq!(recycle_original(&download), Ok(false));
+        let download = images::inspect("https://example.com/a.webp", webp.clone())
+            .unwrap()
+            .image;
+        assert_eq!(recycle_original_bytes(&download, &webp), Ok(false));
 
         let path = dir.join("moving.webp");
-        let animated = images::inspect_file(&path, webp).unwrap();
-        std::fs::write(&path, b"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0\x02").unwrap();
+        let animated = images::inspect_file(&path, webp).unwrap().image;
+        let animated_bytes = b"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0\x02";
+        std::fs::write(&path, animated_bytes).unwrap();
         assert!(
-            recycle_original(&animated)
+            recycle_original_bytes(&animated, animated_bytes)
                 .unwrap_err()
                 .contains("animated")
         );
         assert!(path.exists());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn fetch_best_web_candidate_falls_back_cleanly() {
+        use std::collections::HashMap;
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::{Arc, Mutex};
+
+        let png = images::tests::sample(8, 8, ImageFormat::Png);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits: Arc<Mutex<HashMap<String, usize>>> = Arc::new(Mutex::new(HashMap::new()));
+        let hits_thread = Arc::clone(&hits);
+        let png_thread = png.clone();
+        let server = std::thread::spawn(move || {
+            for stream in listener.incoming().take(9) {
+                let mut stream = stream.unwrap();
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .unwrap_or("/")
+                    .to_string();
+                *hits_thread.lock().unwrap().entry(path.clone()).or_insert(0) += 1;
+                let (status, content_type, body): (&str, &str, &[u8]) = match path.as_str() {
+                    "/ok.png" | "/fallback_ok.png" => ("200 OK", "image/png", &png_thread),
+                    "/soft404.jpg" | "/also_html.jpg" => {
+                        ("200 OK", "text/html", b"<html>not an image</html>")
+                    }
+                    _ => ("404 Not Found", "text/plain", b"missing"),
+                };
+                let header = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                stream.write_all(header.as_bytes()).unwrap();
+                stream.write_all(body).unwrap();
+            }
+        });
+
+        let base = format!("http://{addr}");
+        let http = net::Http::new().unwrap();
+        let cache = ImageCache::with_budget(1024 * 1024);
+        let source = Source::Web {
+            allow_private: true,
+        };
+        let cases = [
+            (
+                format!("{base}/ok.png"),
+                vec![format!("{base}/fallback_ok.png")],
+            ),
+            (
+                format!("{base}/missing.jpg"),
+                vec![format!("{base}/fallback_ok.png")],
+            ),
+            (
+                format!("{base}/soft404.jpg"),
+                vec![format!("{base}/fallback_ok.png")],
+            ),
+            (
+                format!("{base}/missing2.jpg"),
+                vec![format!("{base}/also_html.jpg")],
+            ),
+            (
+                format!("{base}/missing3.jpg"),
+                vec![format!("{base}/missing4.jpg")],
+            ),
+        ];
+        cache.start_scan_candidates(source, cases.clone());
+
+        let results: Vec<Result<Option<images::Inspected>, String>> =
+            tauri::async_runtime::block_on(async {
+                let mut out = Vec::new();
+                for (key, fallbacks) in &cases {
+                    out.push(fetch_best_web_candidate(&http, &cache, key, fallbacks, true).await);
+                }
+                out
+            });
+        server.join().unwrap();
+
+        // 1. Primary 200 PNG succeeds without requesting fallback.
+        let r0 = results[0].as_ref().unwrap().as_ref().unwrap();
+        assert_eq!(r0.image.info.url, format!("{base}/ok.png"));
+        assert_eq!(r0.image.info.file_stem, "ok");
+
+        // 2. Primary 404 falls back to 200 PNG; key stays primary, stem comes from fallback.
+        let r1 = results[1].as_ref().unwrap().as_ref().unwrap();
+        assert_eq!(r1.image.info.url, format!("{base}/missing.jpg"));
+        assert_eq!(r1.image.info.file_stem, "fallback_ok");
+
+        // 3. Primary 200 HTML (soft-404) falls back to 200 PNG.
+        let r2 = results[2].as_ref().unwrap().as_ref().unwrap();
+        assert_eq!(r2.image.info.url, format!("{base}/soft404.jpg"));
+        assert_eq!(r2.image.info.file_stem, "fallback_ok");
+
+        // 4. Primary 404 + fallback 200 HTML -> quietly skipped as Ok(None).
+        assert!(results[3].as_ref().unwrap().is_none());
+
+        // 5. Both 404 -> Err.
+        assert!(results[4].is_err());
+
+        // Confirm fallback_ok.png was only hit for cases 2 and 3 (not case 1).
+        assert_eq!(hits.lock().unwrap().get("/fallback_ok.png"), Some(&2));
     }
 
     /// Real network, real files. Run by hand: `cargo test -- --ignored --nocapture`.
@@ -358,9 +536,10 @@ mod tests {
                 let Ok(download) = http.fetch(target, net::MAX_IMAGE_BYTES, false).await else {
                     continue;
                 };
-                let Ok(image) = images::inspect(url, download.bytes) else {
+                let Ok(inspected) = images::inspect(url, download.bytes) else {
                     continue;
                 };
+                let image = inspected.image;
                 println!(
                     "{} x {} {} {url}",
                     image.info.width, image.info.height, image.info.extension

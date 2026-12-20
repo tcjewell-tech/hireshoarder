@@ -1,21 +1,16 @@
 //! A folder on this PC as an image source. Files are only read here; `recycle.rs` can remove one (ADR-014).
 
-use std::fs;
+use std::fs::{self, File};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
-const IMAGE_EXTENSIONS: [&str; 9] = [
-    "jpg", "jpeg", "png", "webp", "avif", "gif", "bmp", "tif", "tiff",
-];
+use crate::images::is_image_extension;
 
 /// Whether the file name ends like a format this app handles. The bytes are checked on load.
 pub fn has_image_extension(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| {
-            IMAGE_EXTENSIONS
-                .iter()
-                .any(|known| ext.eq_ignore_ascii_case(known))
-        })
+        .is_some_and(is_image_extension)
 }
 
 /// The image files directly inside `dir`, sorted by name. Subfolders are not searched.
@@ -33,16 +28,23 @@ pub fn list_images(dir: &Path) -> Result<Vec<PathBuf>, String> {
 
 /// Reads one file, refusing anything larger than `max_bytes`.
 pub fn read_file(path: &Path, max_bytes: usize) -> Result<Vec<u8>, String> {
-    let size = fs::metadata(path)
+    let too_large = || format!("The file is larger than {} MB.", max_bytes / (1024 * 1024));
+    let file = File::open(path).map_err(|err| format!("Could not read the file: {err}"))?;
+    let size = file
+        .metadata()
         .map_err(|err| format!("Could not read the file: {err}"))?
         .len();
     if size > max_bytes as u64 {
-        return Err(format!(
-            "The file is larger than {} MB.",
-            max_bytes / (1024 * 1024)
-        ));
+        return Err(too_large());
     }
-    fs::read(path).map_err(|err| format!("Could not read the file: {err}"))
+    let mut bytes = Vec::with_capacity(size as usize);
+    file.take((max_bytes as u64).saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|err| format!("Could not read the file: {err}"))?;
+    if bytes.len() > max_bytes {
+        return Err(too_large());
+    }
+    Ok(bytes)
 }
 
 #[cfg(test)]

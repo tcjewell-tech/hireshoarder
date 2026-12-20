@@ -61,6 +61,8 @@ Short records of choices that would otherwise surprise a future reader. Newest a
 
 ## ADR-010: Images are held in memory, previews are made in Rust
 
+*Preview format and transfer were updated by ADR-015.*
+
 **Decision:** Each scan downloads its images once into memory (1 GB budget per scan, cleared by the next scan). Rust makes a small PNG preview of each and hands the bytes to the UI.
 **Why:** The UI must not touch the network, so it cannot simply show the remote URL. Downloading once means the saved file is exactly the file that was previewed.
 **Consequence:** A page with more than 1 GB of images stops loading at the budget with a clear message. Moving originals to temp files is the upgrade if that becomes common.
@@ -94,3 +96,16 @@ Short records of choices that would otherwise surprise a future reader. Newest a
 **Kept, with the reason shown:** animated files (only their first frame is converted), and files on a network folder or USB stick. Those have no Recycle Bin, and Windows erases files there for good without an error, so the app checks the drive type first. JPG, PNG and other originals are never moved.
 **How:** `recycle.rs` calls the Windows function directly, which needs no new dependency. It holds the app's only `unsafe` code.
 **Consequence:** If the owner has turned the Recycle Bin off for a drive in Windows, files there are erased for good.
+
+## ADR-015: Single-call binary previews, JPEG for opaque thumbnails, Windows-only bundle cleanup
+
+**Decision:** Owner-approved on 2026-12-15: `load_image` returns metadata and preview bytes in one binary `tauri::ipc::Response` frame (removing the separate `thumbnail` command), opaque previews are encoded as JPEG (quality 82) while transparent previews stay PNG, previews are not retained in Rust's `ImageCache`, unused direct dependency `serde_json` is removed from `Cargo.toml`, unused template icons are deleted, and `bundle.targets` is narrowed to `["nsis"]`.
+**Why:** Cuts per-image IPC round-trips in half, shrinks photo previews roughly 5–10× and eliminates duplicate preview memory in Rust while keeping transparent icons crisp in light and dark themes; aligns bundled icons and targets with Windows-only ADR-007.
+**Consequence:** Only one preview copy lives in the browser as a blob URL (revoked on recycle, reset, and unmount). Folder scans hold negligible RAM in `ImageCache`. `serde_json` remains available transitively via `tauri` if needed later.
+
+## ADR-016: High-resolution URL upgrading and server-side fallback chains
+
+**Decision:** When scanning a web page, `scrape.rs` prefers explicit high-resolution attributes, compares `src` width parameters against `srcset`, expands `{width}` lazy templates, reads `<link rel="preload" as="image">`, and upgrades known resized CDN/CMS URLs (Shopify query params and legacy filename suffixes, WordPress, Wikimedia raster thumbs, Next.js `/_next/image`, Cloudflare `/cdn-cgi/image/`, Wix, Cloudinary, Squarespace, Twitter/X, and generic numeric resize query params) to their full-resolution originals. Each primary URL carries up to 6 fallback URLs (intermediate unwraps and unmodified HTML URLs) inside Rust's `ImageCache`, and `load_image` tries them in order before giving up.
+**Why:** Sites such as Shopify often emit `srcset` entries smaller than `src`, crop/resize parameters on every URL, and duplicate `og:image` (`http://`) against `og:image:secure_url` (`https://`). Server-side fallbacks let HiResHoard try the full original without failing scans when a site restricts unresized URLs or serves a soft-404 HTML page.
+**How:** Pure string/URL rules with zero new dependencies. Signed query URLs, non-numeric dimension values, non-image script endpoints, and Wikimedia non-raster thumbs (SVG/PDF/DJVU/video) are left untouched. All fallback fetches still run through `net::Http` with the scan's `allow_private` setting (ADR-009), and only candidates produced by the current scan are permitted. When a fallback succeeds, `ImageInfo.url` stays the primary scan key so UI preview maps and save lookups stay aligned while `file_stem` comes from the fallback URL.
+**Consequence:** Scans pull full uncropped originals automatically with no frontend UI changes. Page-wide deduplication collapses `http://` and `https://` copies into one `https://` entry. If an upgraded URL returns 404 or HTML, one extra HTTP request is spent falling back to the original page URL.

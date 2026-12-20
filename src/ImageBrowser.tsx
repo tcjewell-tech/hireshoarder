@@ -1,12 +1,13 @@
-import { useState } from "react";
+import { memo, useState } from "react";
 import { formatBytes, formatDimensions, plural } from "./format";
-import type { ImageInfo } from "./types";
+import type { ImageInfo, TypeSummary } from "./types";
 
 interface Props {
   images: ImageInfo[];
   thumbs: Record<string, string>;
   selected: Set<string>;
-  types: { type: string; count: number; picked: boolean }[];
+  selectedCount: number;
+  types: TypeSummary[];
   typesDisabled: boolean;
   onToggleType: (type: string) => void;
   hiddenCount: number;
@@ -19,18 +20,14 @@ interface Props {
 
 type View = "grid" | "list";
 
-function ImageBrowser(props: Props) {
-  const { images, thumbs, selected } = props;
+const ImageBrowser = memo(function ImageBrowser(props: Props) {
+  const { images, thumbs, selected, selectedCount } = props;
   const [view, setView] = useState<View>("grid");
-  const selectedCount = images.filter((image) => selected.has(image.url)).length;
 
-  const preview = (image: ImageInfo, className: string) =>
-    thumbs[image.url] ? (
-      <img className={className} src={thumbs[image.url]} alt="" />
-    ) : (
-      <span className={className} />
-    );
-  const name = (image: ImageInfo) => `${image.fileStem}.${image.extension}`;
+  const preview = (image: ImageInfo, className: string) => {
+    const src = thumbs[image.url];
+    return src ? <img className={className} src={src} alt="" /> : <span className={className} />;
+  };
 
   return (
     <section className="panel" aria-labelledby="images-heading">
@@ -93,26 +90,30 @@ function ImageBrowser(props: Props) {
         <p className="muted">Only small images here. Untick "Hide small images" to see them.</p>
       ) : view === "grid" ? (
         <ul className="grid">
-          {images.map((image) => (
-            <li key={image.url}>
-              <label className="tile" data-selected={selected.has(image.url)}>
-                {preview(image, "thumb")}
-                <span className="tile-name">
-                  <input
-                    type="checkbox"
-                    checked={selected.has(image.url)}
-                    onChange={() => props.onToggle(image.url)}
-                  />
-                  <span className="path clamp" title={name(image)}>
-                    {name(image)}
+          {images.map((image) => {
+            const isSelected = selected.has(image.url);
+            const fileName = `${image.fileStem}.${image.extension}`;
+            return (
+              <li key={image.url}>
+                <label className="tile" data-selected={isSelected}>
+                  {preview(image, "thumb")}
+                  <span className="tile-name">
+                    <input
+                      type="checkbox"
+                      checked={isSelected}
+                      onChange={() => props.onToggle(image.url)}
+                    />
+                    <span className="path clamp" title={fileName}>
+                      {fileName}
+                    </span>
                   </span>
-                </span>
-                <span className="muted num">
-                  {formatDimensions(image.width, image.height)} · {formatBytes(image.byteLen)}
-                </span>
-              </label>
-            </li>
-          ))}
+                  <span className="muted num">
+                    {formatDimensions(image.width, image.height)} · {formatBytes(image.byteLen)}
+                  </span>
+                </label>
+              </li>
+            );
+          })}
         </ul>
       ) : (
         <table className="list">
@@ -131,28 +132,32 @@ function ImageBrowser(props: Props) {
             </tr>
           </thead>
           <tbody>
-            {images.map((image) => (
-              <tr key={image.url} data-selected={selected.has(image.url)}>
-                <td>
-                  <input
-                    type="checkbox"
-                    aria-label={`Select ${name(image)}`}
-                    checked={selected.has(image.url)}
-                    onChange={() => props.onToggle(image.url)}
-                  />
-                </td>
-                <td>{preview(image, "thumb-sm")}</td>
-                <td className="path">{name(image)}</td>
-                <td className="num numeric">{formatDimensions(image.width, image.height)}</td>
-                <td className="num numeric">{formatBytes(image.byteLen)}</td>
-                <td>{image.extension.toUpperCase()}</td>
-              </tr>
-            ))}
+            {images.map((image) => {
+              const isSelected = selected.has(image.url);
+              const fileName = `${image.fileStem}.${image.extension}`;
+              return (
+                <tr key={image.url} data-selected={isSelected}>
+                  <td>
+                    <input
+                      type="checkbox"
+                      aria-label={`Select ${fileName}`}
+                      checked={isSelected}
+                      onChange={() => props.onToggle(image.url)}
+                    />
+                  </td>
+                  <td>{preview(image, "thumb-sm")}</td>
+                  <td className="path">{fileName}</td>
+                  <td className="num numeric">{formatDimensions(image.width, image.height)}</td>
+                  <td className="num numeric">{formatBytes(image.byteLen)}</td>
+                  <td>{image.extension.toUpperCase()}</td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       )}
     </section>
   );
-}
+});
 
 export default ImageBrowser;

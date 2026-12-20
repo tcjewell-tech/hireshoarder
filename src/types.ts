@@ -18,3 +18,10 @@ export interface SaveOutcome {
   /** Why an original that should have been moved is still there. */
   kept: string | null;
 }
+
+/** One entry in the "Select by type" toolbar. */
+export interface TypeSummary {
+  type: string;
+  count: number;
+  picked: boolean;
+}
