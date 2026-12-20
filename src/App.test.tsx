@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, expect, test, vi } from "vitest";
-import App from "./App";
+import App, { decodeLoadedImage, deriveImageView } from "./App";
 import type { ImageInfo } from "./types";
 
 const invoke = vi.hoisted(() => vi.fn());
@@ -26,17 +26,43 @@ function backend(answers: Record<string, (args: Record<string, unknown>) => unkn
 }
 
 const NOT_AN_IMAGE = "https://example.com/wiki/File:page.jpg";
+const UTF8_ENCODER = new TextEncoder();
+
+/** Mirrors `encode_loaded_image` in src-tauri/src/images.rs for tests. */
+function packLoadedImage(image: ImageInfo, preview = new Uint8Array(8), kind: 0 | 1 = 0): ArrayBuffer {
+  const strings = [image.url, image.fileStem, image.extension].map((s) => UTF8_ENCODER.encode(s));
+  const total = 17 + strings.reduce((sum, bytes) => sum + 4 + bytes.byteLength, 0) + preview.byteLength;
+  const buf = new ArrayBuffer(total);
+  const view = new DataView(buf);
+  const out = new Uint8Array(buf);
+  let offset = 0;
+  view.setUint32(offset, image.width, true);
+  offset += 4;
+  view.setUint32(offset, image.height, true);
+  offset += 4;
+  view.setBigUint64(offset, BigInt(image.byteLen), true);
+  offset += 8;
+  view.setUint8(offset, kind);
+  offset += 1;
+  for (const bytes of strings) {
+    view.setUint32(offset, bytes.byteLength, true);
+    offset += 4;
+    out.set(bytes, offset);
+    offset += bytes.byteLength;
+  }
+  out.set(preview, offset);
+  return buf;
+}
 
 function scanAnswers(images: ImageInfo[], broken: string[] = []) {
   return {
     scan_page: () => [...images.map((image) => image.url), NOT_AN_IMAGE, ...broken],
     load_image: ({ url }: Record<string, unknown>) => {
-      if (url === NOT_AN_IMAGE) return null;
+      if (url === NOT_AN_IMAGE) return new ArrayBuffer(0);
       const image = images.find((candidate) => candidate.url === url);
       if (!image) throw "Could not load: the site answered 404";
-      return image;
+      return packLoadedImage(image);
     },
-    thumbnail: () => new ArrayBuffer(8),
   };
 }
 
@@ -76,8 +102,7 @@ test("a folder on this PC can be the source", async () => {
   backend({
     pick_folder: () => "Pics/In",
     scan_folder: () => [LOCAL.url],
-    load_image: () => LOCAL,
-    thumbnail: () => new ArrayBuffer(8),
+    load_image: () => packLoadedImage(LOCAL),
   });
   render(<App />);
 
@@ -392,4 +417,48 @@ test("the save result stays readable when every original was moved", async () =>
 
   expect(await screen.findByText("Saved 1 file. Moved 1 original to the Recycle Bin.")).toBeInTheDocument();
   expect(screen.getByText(/No images left to save/)).toBeInTheDocument();
+  expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:preview");
+});
+
+test("deriveImageView filters, sorts largest first, counts types and drops disappeared picked types", () => {
+  const result = deriveImageView([ICON, MEDIUM, BIG], new Set(["png"]), true);
+  expect(result.visible).toEqual([MEDIUM]);
+  expect(result.hiddenCount).toBe(1);
+  expect(result.types).toEqual([
+    { type: "jpg", count: 1, picked: false },
+    { type: "png", count: 1, picked: true },
+  ]);
+
+  // A picked type that is no longer present falls back to showing all remaining types.
+  const fallback = deriveImageView([MEDIUM, BIG], new Set(["webp"]), false);
+  expect(fallback.visible).toEqual([BIG, MEDIUM]);
+  expect(fallback.hiddenCount).toBe(0);
+  expect(fallback.types).toEqual([
+    { type: "jpg", count: 1, picked: false },
+    { type: "png", count: 1, picked: false },
+  ]);
+});
+
+test("decodeLoadedImage unpacks JPEG and PNG frames and returns null for empty buffers", () => {
+  expect(decodeLoadedImage(new ArrayBuffer(0))).toBeNull();
+
+  const jpeg = decodeLoadedImage(packLoadedImage(BIG, new Uint8Array([1, 2, 3]), 0));
+  expect(jpeg?.info).toEqual(BIG);
+  expect(jpeg?.preview.type).toBe("image/jpeg");
+  expect(jpeg?.preview.size).toBe(3);
+
+  const png = decodeLoadedImage(packLoadedImage(MEDIUM, new Uint8Array([4, 5]), 1));
+  expect(png?.info).toEqual(MEDIUM);
+  expect(png?.preview.type).toBe("image/png");
+  expect(png?.preview.size).toBe(2);
+});
+
+test("unmounting revokes preview blob URLs", async () => {
+  backend(scanAnswers([BIG]));
+  const { unmount } = render(<App />);
+  scan();
+  await screen.findByText("Found 1 image.");
+
+  unmount();
+  expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:preview");
 });

@@ -34,7 +34,7 @@ Two extra tests are skipped by default: one needs the internet, one puts a tiny 
 
 | File | Job |
 |---|---|
-| `src-tauri/src/lib.rs` | Tauri commands: `pick_folder`, `scan_page`, `scan_folder`, `load_image`, `thumbnail`, `save_images` |
+| `src-tauri/src/lib.rs` | Tauri commands: `pick_folder`, `scan_page`, `scan_folder`, `load_image`, `save_images` |
 | `src-tauri/src/net.rs` | All HTTP: URL checks, size caps, local-network block |
 | `src-tauri/src/scrape.rs` | Pure: image URLs out of HTML |
 | `src-tauri/src/folder.rs` | A folder on this PC as the source: list its image files, read one |

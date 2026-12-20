@@ -157,6 +157,39 @@ With a folder source, converted WebP and AVIF originals can be moved to the Recy
 - A USB stick is refused like a network path (Windows reports a different drive type for it; no file was deleted on one).
 - Animated AVIF is recognised (tested with a hand-made file header, not a real file).
 
+## High-resolution URL upgrading and fallbacks (2026-12-19)
+
+Upgraded `scrape.rs`, `images.rs`, and `lib.rs` to prefer full-resolution originals and fall back server-side to intermediate/original HTML URLs (ADR-016). No new dependencies and no frontend UI changes.
+
+### [verified] checks
+
+| Command | Where | Result |
+|---|---|---|
+| `npm run lint` | repo root | exit 0 |
+| `npm test` | repo root | exit 0. 3 test files, 29 tests passed |
+| `npm run build` | repo root | exit 0. 21 modules transformed |
+| `cargo fmt --check` | `src-tauri/` | exit 0 |
+| `cargo clippy -- -D warnings` | `src-tauri/` | exit 0 |
+| `cargo clippy --all-targets -- -D warnings` | `src-tauri/` | exit 0 |
+| `cargo test` | `src-tauri/` | exit 0. 46 passed, 2 ignored |
+| `cargo test -- --ignored --nocapture` | `src-tauri/` | exit 0. 2 passed (Recycle Bin test and live Wikipedia scan: 89 image URLs found, images downloaded and saved) |
+
+### [verified] behaviour
+
+- Unit tests cover Shopify query-param stripping and `src`-wider-than-`srcset` ordering, Shopify legacy filename suffixes (plus non-matching camera names), Shopify `{width}` templates, `http://`/`https://` `og:image` deduplication, `data:` placeholder `srcset` fallthrough to `data-srcset`, explicit high-res `data-*` attributes, `<link rel="preload" as="image">`, WordPress `-WxH` and `-scaled` chains, Wikimedia raster `/thumb/` upgrades (skipping non-raster originals), Next.js `/_next/image`, Cloudflare `/cdn-cgi/image/`, Wix, Cloudinary (skipping signed URLs and effects), Squarespace, Twitter/X, and generic resize query params (skipping signed URLs, non-numeric values, and non-image scripts).
+- Loopback HTTP test exercises all 5 fallback paths in `fetch_best_web_candidate`: primary 200 PNG (no fallback hit), primary 404 → fallback 200 PNG (primary key kept, stem from fallback), primary 200 HTML soft-404 → fallback 200 PNG, primary 404 + fallback 200 HTML (`Ok(None)`), and both 404 (`Err`).
+- Live one-off verification (temporary test file deleted afterwards) against the reported storefront product page loaded 23 of 23 deduplicated candidates on their upgraded primary URLs (0 skipped, 0 failed): logo PNG 6250×1562 (up from 240×59), portrait product photos 1331×2048 (up from 1296×1994), gallery/slider photos 700×1077 uncropped (up from 540×831 / 700×700), large PNG 3200×4267 (up from 3000×4000).
+
+### [asserted]
+
+- WordPress, Next.js, Cloudflare, Wix, Cloudinary, Squarespace, and Twitter/X upgrade rules work on live sites (unit-tested against synthetic URLs, not run live against each host).
+- Full-resolution downloading inside the packaged desktop window behaves identically to the backend library verification (the frontend code was not changed).
+
+### [verified] release build and install
+
+- `npm run tauri build -- --bundles nsis`: exit 0, produced `HiResHoard_0.1.0_x64-setup.exe` (3.20 MiB).
+- Ran the NSIS installer silently over the installed copy: exit 0, updated `hireshoard.exe` to the newly built release binary (10,413,568 bytes).
+
 ## Never tested
 
 - The CI workflow on a pull request (only the push trigger has run).

@@ -1,9 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import "./App.css";
 import ImageBrowser from "./ImageBrowser";
 import { plural } from "./format";
-import type { ImageInfo, SaveOutcome } from "./types";
+import type { ImageInfo, SaveOutcome, TypeSummary } from "./types";
 
 const FOLDER_KEY = "outputFolder";
 const CONVERT_KEY = "convertTo";
@@ -14,6 +14,40 @@ type Source = "web" | "folder";
 /** Images whose longest side is below this are treated as icons and thumbnails. */
 const SMALL_IMAGE_PX = 400;
 const PARALLEL_DOWNLOADS = 6;
+const UTF8_DECODER = new TextDecoder();
+
+/** Unpacks the binary response from Rust `load_image` (see `encode_loaded_image` in images.rs). */
+export function decodeLoadedImage(buffer: ArrayBuffer): { info: ImageInfo; preview: Blob } | null {
+  if (buffer.byteLength === 0) return null;
+  const view = new DataView(buffer);
+  const bytes = new Uint8Array(buffer);
+  let offset = 0;
+  const width = view.getUint32(offset, true);
+  offset += 4;
+  const height = view.getUint32(offset, true);
+  offset += 4;
+  const byteLen = Number(view.getBigUint64(offset, true));
+  offset += 8;
+  const previewKind = view.getUint8(offset);
+  offset += 1;
+  const readStr = () => {
+    const len = view.getUint32(offset, true);
+    offset += 4;
+    const text = UTF8_DECODER.decode(bytes.subarray(offset, offset + len));
+    offset += len;
+    return text;
+  };
+  const url = readStr();
+  const fileStem = readStr();
+  const extension = readStr();
+  const preview = new Blob([bytes.subarray(offset)], {
+    type: previewKind === 1 ? "image/png" : "image/jpeg",
+  });
+  return {
+    info: { url, fileStem, extension, width, height, byteLen },
+    preview,
+  };
+}
 
 async function runPool<T>(items: T[], limit: number, worker: (item: T) => Promise<void>) {
   let next = 0;
@@ -23,6 +57,45 @@ async function runPool<T>(items: T[], limit: number, worker: (item: T) => Promis
     }
   });
   await Promise.all(lanes);
+}
+
+/** Computes the sorted visible images, hidden small count, and per-type counts in O(N + N log N). */
+export function deriveImageView(
+  images: readonly ImageInfo[],
+  pickedTypes: ReadonlySet<string>,
+  hideSmall: boolean,
+): { visible: ImageInfo[]; hiddenCount: number; types: TypeSummary[] } {
+  const typeCounts = new Map<string, number>();
+  // A picked type can disappear when its originals go to the Recycle Bin.
+  let typeFilterOn = false;
+  for (const image of images) {
+    const small = Math.max(image.width, image.height) < SMALL_IMAGE_PX;
+    const shown = !(hideSmall && small);
+    typeCounts.set(image.extension, (typeCounts.get(image.extension) ?? 0) + (shown ? 1 : 0));
+    if (!typeFilterOn && pickedTypes.has(image.extension)) {
+      typeFilterOn = true;
+    }
+  }
+
+  const visible: ImageInfo[] = [];
+  let hiddenCount = 0;
+  for (const image of images) {
+    if (typeFilterOn && !pickedTypes.has(image.extension)) continue;
+    if (hideSmall && Math.max(image.width, image.height) < SMALL_IMAGE_PX) {
+      hiddenCount += 1;
+    } else {
+      visible.push(image);
+    }
+  }
+  visible.sort((a, b) => b.width * b.height - a.width * a.height);
+
+  const types = [...typeCounts.keys()].sort().map((type) => ({
+    type,
+    count: typeCounts.get(type) ?? 0,
+    picked: pickedTypes.has(type),
+  }));
+
+  return { visible, hiddenCount, types };
 }
 
 function App() {
@@ -47,19 +120,24 @@ function App() {
   const [saveResult, setSaveResult] = useState<{ text: string; failed: boolean } | null>(null);
   // Results of an older scan that finish late must not land in the current one.
   const scanId = useRef(0);
+  // Tracks every live preview blob URL so resets, recycles and unmount never leak them.
+  const thumbsRef = useRef<Map<string, string>>(new Map());
 
-  const isSmall = (image: ImageInfo) => Math.max(image.width, image.height) < SMALL_IMAGE_PX;
-  // A picked type can disappear when its originals go to the Recycle Bin.
-  const typeFilterOn = images.some((image) => pickedTypes.has(image.extension));
-  const ofPickedTypes = images.filter((image) => !typeFilterOn || pickedTypes.has(image.extension));
-  const isShown = (image: ImageInfo) => !(hideSmall && isSmall(image));
-  const visible = ofPickedTypes.filter(isShown).sort((a, b) => b.width * b.height - a.width * a.height);
-  const types = [...new Set(images.map((image) => image.extension))].sort().map((type) => ({
-    type,
-    count: images.filter((image) => image.extension === type && isShown(image)).length,
-    picked: pickedTypes.has(type),
-  }));
-  const toSave = visible.filter((image) => selected.has(image.url)).map((image) => image.url);
+  const revokeAllThumbs = useCallback(() => {
+    for (const thumb of thumbsRef.current.values()) URL.revokeObjectURL(thumb);
+    thumbsRef.current.clear();
+  }, []);
+
+  useEffect(() => revokeAllThumbs, [revokeAllThumbs]);
+
+  const { visible, hiddenCount, types } = useMemo(
+    () => deriveImageView(images, pickedTypes, hideSmall),
+    [images, pickedTypes, hideSmall],
+  );
+  const toSave = useMemo(
+    () => visible.filter((image) => selected.has(image.url)).map((image) => image.url),
+    [visible, selected],
+  );
   const loading = progress !== null && progress.done < progress.total;
 
   async function pickFolder(onPicked: (picked: string) => void) {
@@ -75,7 +153,7 @@ function App() {
   /** Clears the current results. Anything still loading for them is ignored from here on. */
   function reset() {
     const id = ++scanId.current;
-    Object.values(thumbs).forEach((thumb) => URL.revokeObjectURL(thumb));
+    revokeAllThumbs();
     setError("");
     setSaveResult(null);
     setImages([]);
@@ -104,14 +182,17 @@ function App() {
       await runPool(urls, PARALLEL_DOWNLOADS, async (url) => {
         let failed = 0;
         try {
-          // `url` is a web address or, for a folder, a file path. null means it was not an image
-          // after all (often a web page): skipped, not an error.
-          const info = await invoke<ImageInfo | null>("load_image", { url });
-          if (info) {
-            const png = await invoke<ArrayBuffer>("thumbnail", { url });
-            if (!current()) return;
-            const thumb = URL.createObjectURL(new Blob([png], { type: "image/png" }));
-            setImages((prev) => [...prev, info]);
+          // `url` is a web address or, for a folder, a file path. An empty response means it was
+          // not an image after all (often a web page): skipped, not an error.
+          const frame = await invoke<ArrayBuffer>("load_image", { url });
+          if (!current()) return;
+          const loaded = decodeLoadedImage(frame);
+          if (loaded) {
+            const thumb = URL.createObjectURL(loaded.preview);
+            const previous = thumbsRef.current.get(url);
+            if (previous) URL.revokeObjectURL(previous);
+            thumbsRef.current.set(url, thumb);
+            setImages((prev) => [...prev, loaded.info]);
             setThumbs((prev) => ({ ...prev, [url]: thumb }));
           }
         } catch {
@@ -138,20 +219,54 @@ function App() {
         convertTo,
         recycleOriginals: source === "folder" && recycleOriginals,
       });
-      const failed = outcomes.filter((outcome) => outcome.error);
-      const kept = outcomes.filter((outcome) => outcome.kept);
-      const recycled = new Set(outcomes.filter((outcome) => outcome.recycled).map((outcome) => outcome.url));
-      // Their files are gone from the source folder, so they cannot be saved again.
-      setImages((prev) => prev.filter((image) => !recycled.has(image.url)));
-      const saved = new Set(outcomes.filter((outcome) => outcome.path).map((outcome) => outcome.url));
-      setSelected((prev) => new Set([...prev].filter((url) => !saved.has(url))));
+      const saved = new Set<string>();
+      const recycled = new Set<string>();
+      let keptCount = 0;
+      let firstKept: string | null = null;
+      let failedCount = 0;
+      let firstError: string | null = null;
+      for (const outcome of outcomes) {
+        if (outcome.path) saved.add(outcome.url);
+        if (outcome.recycled) recycled.add(outcome.url);
+        if (outcome.kept) {
+          keptCount += 1;
+          firstKept ??= outcome.kept;
+        }
+        if (outcome.error) {
+          failedCount += 1;
+          firstError ??= outcome.error;
+        }
+      }
+      if (recycled.size > 0) {
+        // Their files are gone from the source folder, so they cannot be saved again.
+        setImages((prev) => prev.filter((image) => !recycled.has(image.url)));
+        for (const url of recycled) {
+          const thumb = thumbsRef.current.get(url);
+          if (thumb) {
+            URL.revokeObjectURL(thumb);
+            thumbsRef.current.delete(url);
+          }
+        }
+        setThumbs((prev) => {
+          const next = { ...prev };
+          for (const url of recycled) delete next[url];
+          return next;
+        });
+      }
+      if (saved.size > 0) {
+        setSelected((prev) => {
+          const next = new Set(prev);
+          for (const url of saved) next.delete(url);
+          return next;
+        });
+      }
       setSaveResult({
         text:
           `Saved ${plural(saved.size, "file")}.` +
           (recycled.size ? ` Moved ${plural(recycled.size, "original")} to the Recycle Bin.` : "") +
-          (kept.length ? ` Kept ${plural(kept.length, "original")}: ${kept[0].kept}.` : "") +
-          (failed.length ? ` ${failed.length} failed: ${failed[0].error}` : ""),
-        failed: failed.length > 0,
+          (keptCount ? ` Kept ${plural(keptCount, "original")}: ${firstKept}.` : "") +
+          (failedCount ? ` ${failedCount} failed: ${firstError}` : ""),
+        failed: failedCount > 0,
       });
     } catch (err) {
       setSaveResult({ text: String(err), failed: true });
@@ -160,28 +275,39 @@ function App() {
     }
   }
 
-  function toggle(url: string) {
+  const toggle = useCallback((url: string) => {
     setSelected((prev) => {
       const next = new Set(prev);
       if (!next.delete(url)) next.add(url);
       return next;
     });
-  }
+  }, []);
 
   /** Picking a type shows it and ticks all its images. Unpicking it unticks them. */
-  function toggleType(type: string) {
-    const picked = new Set(pickedTypes);
-    if (!picked.delete(type)) picked.add(type);
-    setPickedTypes(picked);
-    setSelected((prev) => {
-      const next = new Set(prev);
-      for (const image of images.filter((candidate) => candidate.extension === type)) {
-        if (picked.has(type)) next.add(image.url);
-        else next.delete(image.url);
-      }
-      return next;
-    });
-  }
+  const toggleType = useCallback(
+    (type: string) => {
+      const added = !pickedTypes.has(type);
+      setPickedTypes((prev) => {
+        const next = new Set(prev);
+        if (added) next.add(type);
+        else next.delete(type);
+        return next;
+      });
+      setSelected((prev) => {
+        const next = new Set(prev);
+        for (const image of images) {
+          if (image.extension !== type) continue;
+          if (added) next.add(image.url);
+          else next.delete(image.url);
+        }
+        return next;
+      });
+    },
+    [images, pickedTypes],
+  );
+
+  const selectAll = useCallback(() => setSelected(new Set(visible.map((image) => image.url))), [visible]);
+  const selectNone = useCallback(() => setSelected(new Set()), []);
 
   const web = source === "web";
   let status = web ? "Paste the address of a page to list its images." : "Choose a folder to list its images.";
@@ -310,16 +436,17 @@ function App() {
               images={visible}
               thumbs={thumbs}
               selected={selected}
+              selectedCount={toSave.length}
               types={types}
               // Images still loading would miss the tick, so types wait until all are in.
               typesDisabled={loading}
               onToggleType={toggleType}
-              hiddenCount={ofPickedTypes.length - visible.length}
+              hiddenCount={hiddenCount}
               hideSmall={hideSmall}
               onHideSmallChange={setHideSmall}
               onToggle={toggle}
-              onSelectAll={() => setSelected(new Set(visible.map((image) => image.url)))}
-              onSelectNone={() => setSelected(new Set())}
+              onSelectAll={selectAll}
+              onSelectNone={selectNone}
             />
           )}
 

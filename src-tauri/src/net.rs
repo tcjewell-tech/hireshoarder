@@ -1,6 +1,8 @@
 //! All HTTP access goes through here: http(s) only, size-capped downloads,
 //! and no reaching into this PC or the local network on behalf of a public web page (ADR-009).
 
+use std::error::Error as StdError;
+use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs};
 use std::sync::Arc;
 use std::time::Duration;
@@ -11,6 +13,8 @@ use reqwest::redirect::Policy;
 
 pub const MAX_PAGE_BYTES: usize = 10 * 1024 * 1024;
 pub const MAX_IMAGE_BYTES: usize = 100 * 1024 * 1024;
+/// Upper bound on pre-allocation from an untrusted `Content-Length` header.
+const MAX_PREALLOC_BYTES: usize = 4 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 10;
 
 pub struct Fetched {
@@ -32,6 +36,29 @@ pub struct Http {
     public_only: reqwest::Client,
 }
 
+#[derive(Debug)]
+struct BlockedLocalHost;
+
+impl fmt::Display for BlockedLocalHost {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("host is not on the public internet")
+    }
+}
+
+impl StdError for BlockedLocalHost {}
+
+fn is_blocked_local(mut err: &(dyn StdError + 'static)) -> bool {
+    loop {
+        if err.is::<BlockedLocalHost>() {
+            return true;
+        }
+        let Some(next) = err.source() else {
+            return false;
+        };
+        err = next;
+    }
+}
+
 /// DNS for the public-only client: local addresses are removed from every answer.
 /// The connection uses exactly the addresses returned here, so the check cannot be
 /// sidestepped by a DNS answer that changes between "check" and "connect".
@@ -48,7 +75,7 @@ impl Resolve for PublicOnlyResolver {
                 .filter(|addr| !is_private_ip(addr.ip()))
                 .collect();
             if public.is_empty() {
-                return Err("host is not on the public internet".into());
+                return Err(BlockedLocalHost.into());
             }
             Ok(Box::new(public.into_iter()) as Addrs)
         })
@@ -91,8 +118,10 @@ impl Http {
         max_bytes: usize,
         allow_private: bool,
     ) -> Result<Fetched, String> {
-        // This check only produces a clear message; the public-only client is what enforces the rule.
-        if !allow_private && is_private(&url).await {
+        // Reject obvious local literals immediately without a network call; hostnames that
+        // resolve to local addresses are enforced (with no redundant DNS lookup) by
+        // `PublicOnlyResolver` below.
+        if !allow_private && is_local_literal(&url) {
             return Err(format!(
                 "Blocked: {url} points at this PC or the local network."
             ));
@@ -113,11 +142,15 @@ impl Http {
             .send()
             .await
             .and_then(reqwest::Response::error_for_status)
-            .map_err(|err| format!("Could not load {url}: {}", describe(&err)))?;
-        if response
-            .content_length()
-            .is_some_and(|len| len > max_bytes as u64)
-        {
+            .map_err(|err| {
+                if !allow_private && is_blocked_local(&err) {
+                    format!("Blocked: {url} points at this PC or the local network.")
+                } else {
+                    format!("Could not load {url}: {}", describe(&err))
+                }
+            })?;
+        let declared_len = response.content_length();
+        if declared_len.is_some_and(|len| len > max_bytes as u64) {
             return Err(too_large());
         }
         let final_url = response.url().clone();
@@ -131,7 +164,8 @@ impl Http {
             .map(str::to_ascii_lowercase);
 
         // The declared length can be missing or wrong, so the cap is enforced while reading.
-        let mut bytes = Vec::new();
+        let initial_cap = declared_len.map_or(0, |len| (len as usize).min(MAX_PREALLOC_BYTES));
+        let mut bytes = Vec::with_capacity(initial_cap);
         while let Some(chunk) = response
             .chunk()
             .await
@@ -346,6 +380,15 @@ mod tests {
             tauri::async_runtime::block_on(PublicOnlyResolver.resolve(name)).map(Vec::from_iter)
         };
         // "localhost" resolves, but only to loopback addresses, so nothing is left.
-        assert!(resolve("localhost").is_err());
+        let err = resolve("localhost").unwrap_err();
+        assert!(is_blocked_local(err.as_ref()));
+
+        // Local literals are blocked directly without touching the network.
+        let blocked = tauri::async_runtime::block_on(async {
+            let http = Http::new().unwrap();
+            let local = parse_http_url("http://127.0.0.1:9/a.png").unwrap();
+            http.fetch(local, MAX_IMAGE_BYTES, false).await
+        });
+        assert!(blocked.is_err_and(|err| err.starts_with("Blocked:")));
     }
 }

@@ -51,7 +51,10 @@ export function scanSecrets(file, text) {
 
 /** A fence longer than any backtick run in the text, and at least 4. */
 export function fenceFor(text) {
-  const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length));
+  let longest = 0;
+  for (const [run] of text.matchAll(/`+/g)) {
+    if (run.length > longest) longest = run.length;
+  }
   return "`".repeat(Math.max(4, longest + 1));
 }
 
