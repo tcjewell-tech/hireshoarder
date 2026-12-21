@@ -190,6 +190,31 @@ Upgraded `scrape.rs`, `images.rs`, and `lib.rs` to prefer full-resolution origin
 - `npm run tauri build -- --bundles nsis`: exit 0, produced `HiResHoard_0.1.0_x64-setup.exe` (3.20 MiB).
 - Ran the NSIS installer silently over the installed copy: exit 0, updated `hireshoard.exe` to the newly built release binary (10,413,568 bytes).
 
+## Codebase review hardening (2026-12-21)
+
+Hardened URL upgrading, cache generation safety, direct-image scanning, network/CSP boundaries, Windows Recycle Bin checks, AVIF animation detection, and frontend budget/save-race handling. No new dependencies.
+
+### [verified] checks
+
+| Command | Where | Result |
+|---|---|---|
+| `npm run lint` | repo root | exit 0 |
+| `npm test` | repo root | exit 0. 3 test files, 32 tests passed |
+| `npm run build` | repo root | exit 0. 21 modules transformed |
+| `cargo fmt --check` | `src-tauri/` | exit 0 |
+| `cargo clippy -- -D warnings` | `src-tauri/` | exit 0 |
+| `cargo clippy --all-targets -- -D warnings` | `src-tauri/` | exit 0 |
+| `cargo test` | `src-tauri/` | exit 0. 50 passed, 2 ignored |
+
+### [verified] behaviour
+
+- Unit tests cover colliding Shopify named-size variants staying distinct, 2-digit print sizes and unbounded numeric query params left untouched, Cloudflare double-slash relative paths, Cloudinary non-numeric folders, Imgix hex signatures, descriptor-less `srcset` placeholders and uppercase descriptors, atomic `ImageCache` `scan_id` enforcement and recycled-entry eviction, `net::all_private_addrs` rejecting mixed public+private DNS answers, `fetch_page` 100 MB image vs 10 MB page caps, direct-image prefetch reuse, fallback error preservation after primary soft-404 HTML, Windows `has_recycle_bin` via `GetVolumePathNameW`, AVIF `ftyp` `size == 0`/`1` and `minor_version` skipping, Windows `CON .foo` sanitization, and frontend memory-budget halting, `toggleType` vs `hideSmall`, and save-in-flight source locking.
+- Hygiene scan across all tracked text files: 0 secret/PII warnings; 0 raw hex/`px`/inline style violations outside `src/theme/tokens.css`.
+
+### [asserted]
+
+- Tauri CSP (`default-src 'self'; img-src 'self' blob:; style-src 'self'`) renders previews and blocks unintended external loads in the live WebView2 window (validated at build/compile time; not interactively launched).
+
 ## Never tested
 
 - The CI workflow on a pull request (only the push trigger has run).

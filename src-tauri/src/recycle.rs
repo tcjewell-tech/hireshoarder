@@ -5,6 +5,9 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::{Component, Path, Prefix};
 use std::ptr::null;
 
+#[cfg(not(all(windows, target_pointer_width = "64")))]
+compile_error!("recycle.rs assumes the 64-bit Windows SHFILEOPSTRUCTW layout");
+
 /// `SHFILEOPSTRUCTW` from the Windows SDK (64-bit layout).
 #[repr(C)]
 struct FileOperation {
@@ -18,6 +21,8 @@ struct FileOperation {
     progress_title: *const u16,
 }
 
+const _: () = assert!(std::mem::size_of::<FileOperation>() == 56);
+
 #[link(name = "shell32")]
 unsafe extern "system" {
     fn SHFileOperationW(operation: *mut FileOperation) -> i32;
@@ -26,6 +31,11 @@ unsafe extern "system" {
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GetDriveTypeW(root: *const u16) -> u32;
+    fn GetVolumePathNameW(
+        file_name: *const u16,
+        volume_path_name: *mut u16,
+        buffer_length: u32,
+    ) -> i32;
 }
 
 const DRIVE_FIXED: u32 = 3;
@@ -46,11 +56,20 @@ fn has_recycle_bin(path: &Path) -> bool {
     let Some(Component::Prefix(prefix)) = real.components().next() else {
         return false;
     };
-    let (Prefix::VerbatimDisk(letter) | Prefix::Disk(letter)) = prefix.kind() else {
+    let (Prefix::VerbatimDisk(_) | Prefix::Disk(_)) = prefix.kind() else {
         return false;
     };
-    let root = [letter, b':', b'\\', 0].map(u16::from);
-    // SAFETY: `root` is zero-terminated and outlives the call.
+    // Resolve the actual volume mount point (handles removable drives mounted inside a fixed drive).
+    let wide: Vec<u16> = real.as_os_str().encode_wide().chain([0]).collect();
+    let mut volume = vec![0u16; wide.len().max(260)];
+    // SAFETY: `wide` is zero-terminated and `volume` has length `volume.len()` `u16` elements.
+    let ok = unsafe { GetVolumePathNameW(wide.as_ptr(), volume.as_mut_ptr(), volume.len() as u32) };
+    if ok == 0 {
+        return false;
+    }
+    let verbatim_prefix = [b'\\' as u16, b'\\' as u16, b'?' as u16, b'\\' as u16];
+    let root = volume.strip_prefix(&verbatim_prefix).unwrap_or(&volume);
+    // SAFETY: `root` is a zero-terminated slice inside `volume` and outlives the call.
     unsafe { GetDriveTypeW(root.as_ptr()) == DRIVE_FIXED }
 }
 
@@ -91,6 +110,10 @@ mod tests {
     fn refuses_a_relative_path_and_reports_a_missing_file() {
         assert!(recycle(Path::new("photo.webp")).is_err());
         assert!(recycle(&std::env::temp_dir().join("hireshoard-no-such-file.webp")).is_err());
+        assert!(!has_recycle_bin(
+            &std::env::temp_dir().join("hireshoard-no-such-file.webp")
+        ));
+        assert!(has_recycle_bin(&std::env::temp_dir()));
     }
 
     /// Leaves one tiny file in the Recycle Bin. Run by hand: `cargo test -- --ignored`.
