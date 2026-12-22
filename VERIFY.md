@@ -190,6 +190,28 @@ Upgraded `scrape.rs`, `images.rs`, and `lib.rs` to prefer full-resolution origin
 - `npm run tauri build -- --bundles nsis`: exit 0, produced `HiResHoard_0.1.0_x64-setup.exe` (3.20 MiB).
 - Ran the NSIS installer silently over the installed copy: exit 0, updated `hireshoard.exe` to the newly built release binary (10,413,568 bytes).
 
+## Rename to HiResHoarder (2026-12-22)
+
+Renamed active references from `HiResHoard` / `hireshoard` to `HiResHoarder` / `hireshoarder` across the frontend UI and test, CSS token comment, npm manifests, Tauri config (`productName`, `identifier`, window `title`), Rust crate/lib names (`Cargo.toml`, `Cargo.lock`, `main.rs`), HTTP `User-Agent` (`net.rs`), test temp paths (`lib.rs`, `recycle.rs`), and active docs (`README.md`, `CLAUDE.md`, `DESIGN.md`, `DECISIONS.md`). Earlier dated sections above were left as historical records.
+
+### [verified] checks
+
+| Command | Where | Result |
+|---|---|---|
+| `npm run lint` | repo root | exit 0 |
+| `npm test` | repo root | exit 0. 3 test files, 29 tests passed |
+| `npm run build` | repo root | exit 0. 21 modules transformed |
+| `cargo fmt --check` | `src-tauri/` | exit 0 |
+| `cargo clippy --all-targets -- -D warnings` | `src-tauri/` | exit 0 |
+| `cargo test --locked` | `src-tauri/` | exit 0. 46 passed, 2 ignored |
+| `cargo test -- --ignored live_scan_download_convert_and_save --nocapture` | `src-tauri/` | exit 0. 1 passed (`found 91 image URLs`, downloaded and saved images) |
+| `git grep -inE "hireshoard([^e]\|e[^r]\|$)"` | repo root | 5 matches, all in historical sections of `VERIFY.md` (lines 30, 31, 72, 190, 191); zero active references |
+
+### [asserted]
+
+- The Recycle Bin ignored test (`moves_a_file_out_of_its_folder`) was not re-run because runtime Recycle Bin logic did not change.
+- Packaging and installing a renamed `HiResHoarder` NSIS installer was not run in this change.
+
 ## Never tested
 
 - The CI workflow on a pull request (only the push trigger has run).
