@@ -222,9 +222,16 @@ Renamed active references from `HiResHoard` / `hireshoard` to `HiResHoarder` / `
 - `npm run tauri build -- --bundles nsis`: exit 0, 3.26 MiB installer. Installed silently over the old copy: exit 0. The installed exe matches the build except for the 3-byte bundle-type tag Tauri writes.
 - The picture Windows returns for the desktop shortcut is the dragon.
 
+### [verified] together with the rename
+
+- After merging the rename: lint, 29 frontend tests, frontend build, `cargo fmt --check`, clippy and 46 Rust tests (2 skipped by default) all pass.
+- `npm run tauri build -- --bundles nsis`: exit 0, `HiResHoarder_0.1.0_x64-setup.exe` (3.33 MiB). The setup file has the dragon icon (`installerIcon`).
+- The release exe was run on a hidden Windows desktop. The window title, page title and main heading all read "HiResHoarder", and the window's own icon is the dragon.
+- Silent install into a new folder: exit 0. It sits beside the old `HiResHoard` install, with its own desktop and Start menu shortcuts.
+
 ### [asserted]
 
-- The window and taskbar show the same icon, because Windows takes it from the exe. Not checked on screen.
+- The taskbar button shows the same icon, because Windows takes it from the window or the exe. Not checked on screen.
 
 ## Never tested
 
