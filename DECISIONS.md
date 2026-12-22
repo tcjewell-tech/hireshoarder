@@ -109,3 +109,12 @@ Short records of choices that would otherwise surprise a future reader. Newest a
 **Why:** Sites such as Shopify often emit `srcset` entries smaller than `src`, crop/resize parameters on every URL, and duplicate `og:image` (`http://`) against `og:image:secure_url` (`https://`). Server-side fallbacks let HiResHoard try the full original without failing scans when a site restricts unresized URLs or serves a soft-404 HTML page.
 **How:** Pure string/URL rules with zero new dependencies. Signed query URLs, non-numeric dimension values, non-image script endpoints, and Wikimedia non-raster thumbs (SVG/PDF/DJVU/video) are left untouched. All fallback fetches still run through `net::Http` with the scan's `allow_private` setting (ADR-009), and only candidates produced by the current scan are permitted. When a fallback succeeds, `ImageInfo.url` stays the primary scan key so UI preview maps and save lookups stay aligned while `file_stem` comes from the fallback URL.
 **Consequence:** Scans pull full uncropped originals automatically with no frontend UI changes. Page-wide deduplication collapses `http://` and `https://` copies into one `https://` entry. If an upgraded URL returns 404 or HTML, one extra HTTP request is spent falling back to the original page URL.
+
+## ADR-018: Contact-sheet look, with output next to the save button
+
+*Changes the page layout of ADR-012. The order of use (source, then output folder) is the same.*
+
+**Decision:** Owner-requested restyle on 2026-12-22. The numbered panels are gone. The window is a top bar (source), a scrolling middle (images) and a bottom bar (output folder, format, save). The grid shows whole images in rows of equal height. The one accent colour is grease-pencil yellow; every grey is neutral.
+**Why:** The old screen gave most of its first view to forms and boxed each image twice. Neutral grey keeps photo colours true. Saving fails without an output folder, so the two controls sit together.
+**How:** The grid is CSS only: tiles read their shape from a `data-shape` attribute through typed `attr()`, which keeps the "no inline styles" rule. That needs a Chromium 133 or newer WebView2, which Windows updates by itself. Fonts are Segoe UI Variable and Bahnschrift, both part of Windows, so there is no font file and no new dependency. Previews went from 320 to 480 pixels on the longest side (ADR-010, ADR-015), because tiles are now wider.
+**Consequence:** On an older WebView2 every tile falls back to a square. Previews use about twice the memory they did.

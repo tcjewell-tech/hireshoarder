@@ -83,16 +83,20 @@ test("starts with no output folder and no images", () => {
   render(<App />);
 
   expect(screen.getByRole("heading", { level: 1, name: "HiResHoard" })).toBeInTheDocument();
-  expect(screen.getByText("No folder chosen yet.")).toBeInTheDocument();
-  expect(screen.queryByRole("heading", { name: "Images" })).not.toBeInTheDocument();
+  expect(screen.getByText("No folder chosen yet")).toBeInTheDocument();
+  expect(screen.queryByRole("region", { name: "Images" })).not.toBeInTheDocument();
 });
 
-test("asks for the source first, then the output folder", () => {
+test("goes from source to images to output, top to bottom", async () => {
+  backend(scanAnswers([BIG]));
   render(<App />);
+  scan();
+  await screen.findByText("Found 1 image.");
 
-  expect(screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent)).toEqual([
-    "1. Source",
-    "2. Output folder",
+  expect(screen.getAllByRole("region").map((region) => region.getAttribute("aria-label"))).toEqual([
+    "Source",
+    "Images",
+    "Save",
   ]);
   expect(screen.getByRole("button", { name: "Website" })).toHaveAttribute("aria-pressed", "true");
 });
@@ -107,7 +111,7 @@ test("a folder on this PC can be the source", async () => {
   render(<App />);
 
   fireEvent.click(screen.getByRole("button", { name: "Folder" }));
-  expect(screen.getByText("Choose a folder to list its images.")).toBeInTheDocument();
+  expect(screen.getByText("Choose a folder to list its images")).toBeInTheDocument();
   expect(screen.queryByLabelText("Web page address")).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Choose source folder…" }));
 
@@ -116,11 +120,11 @@ test("a folder on this PC can be the source", async () => {
   expect(screen.getByText("Pics/In")).toBeInTheDocument();
   expect(screen.getByRole("checkbox", { name: /cat\.webp/ })).toBeInTheDocument();
   // The source folder is not the output folder.
-  expect(screen.getByText("No folder chosen yet.")).toBeInTheDocument();
+  expect(screen.getByText("No folder chosen yet")).toBeInTheDocument();
 
   // Switching the source clears the results of the other one.
   fireEvent.click(screen.getByRole("button", { name: "Website" }));
-  expect(screen.queryByRole("heading", { name: "Images" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("region", { name: "Images" })).not.toBeInTheDocument();
 });
 
 test("an empty source folder says what is listed", async () => {
@@ -167,7 +171,7 @@ test("a scan lists images largest first, hides small ones and counts failures", 
     expect.stringContaining("big.jpg4000 × 3000 · 5.0 MB"),
     expect.stringContaining("medium.png800 × 600"),
   ]);
-  expect(screen.getByText(/0 of 2 images selected · 1 small hidden/)).toBeInTheDocument();
+  expect(screen.getByText(/0 of 2 selected · 1 small hidden/)).toBeInTheDocument();
 
   fireEvent.click(screen.getByRole("checkbox", { name: "Hide small images" }));
   expect(screen.getByRole("checkbox", { name: /icon\.png/ })).toBeInTheDocument();
@@ -214,7 +218,7 @@ test("the conversion format can be switched to PNG and is remembered", async () 
   scan();
   await screen.findByText("Found 1 image.");
 
-  fireEvent.change(screen.getByLabelText("Save as"), { target: { value: "png" } });
+  fireEvent.click(screen.getByRole("button", { name: "PNG" }));
   fireEvent.click(screen.getByRole("checkbox", { name: /big\.jpg/ }));
   fireEvent.click(screen.getByRole("button", { name: "Save 1 image" }));
 
@@ -255,22 +259,22 @@ test("picking types shows only those and ticks them all", async () => {
 
   // A tick on a type that is then filtered out must not be saved.
   fireEvent.click(screen.getByRole("checkbox", { name: /big\.jpg/ }));
-  fireEvent.click(screen.getByRole("button", { name: "AVIF (1)" }));
-  expect(screen.getByRole("button", { name: "AVIF (1)" })).toHaveAttribute("aria-pressed", "true");
+  fireEvent.click(screen.getByRole("button", { name: "AVIF 1" }));
+  expect(screen.getByRole("button", { name: "AVIF 1" })).toHaveAttribute("aria-pressed", "true");
   expect(screen.queryByRole("checkbox", { name: /big\.jpg/ })).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Save 1 image" })).toBeEnabled();
 
   // The small PNG stays hidden and is not counted.
-  fireEvent.click(screen.getByRole("button", { name: "PNG (1)" }));
-  expect(screen.getByText(/2 of 2 images selected · 1 small hidden/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "PNG 1" }));
+  expect(screen.getByText(/2 of 2 selected · 1 small hidden/)).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Save 2 images" }));
   await vi.waitFor(() =>
     expect(save).toHaveBeenCalledWith({ urls: [AVIF.url, MEDIUM.url], folder: "Hoard", convertTo: "jpg", recycleOriginals: false }),
   );
 
   // Unpicking unticks that type; with none picked every type is shown again.
-  fireEvent.click(await screen.findByRole("button", { name: "AVIF (1)" }));
-  fireEvent.click(screen.getByRole("button", { name: "PNG (1)" }));
+  fireEvent.click(await screen.findByRole("button", { name: "AVIF 1" }));
+  fireEvent.click(screen.getByRole("button", { name: "PNG 1" }));
   expect(screen.getByRole("checkbox", { name: /a\.avif/ })).not.toBeChecked();
   expect(screen.getByRole("checkbox", { name: /medium\.png/ })).not.toBeChecked();
   expect(screen.getByRole("checkbox", { name: /big\.jpg/ })).toBeChecked();
@@ -290,10 +294,10 @@ test("types cannot be picked until every image has loaded", async () => {
   render(<App />);
   scan();
 
-  expect(await screen.findByRole("button", { name: "JPG (1)" })).toBeDisabled();
+  expect(await screen.findByRole("button", { name: "JPG 1" })).toBeDisabled();
   finish();
   await screen.findByText("Found 2 images.");
-  expect(screen.getByRole("button", { name: "JPG (1)" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "JPG 1" })).toBeEnabled();
 });
 
 test("saving needs an output folder", async () => {
@@ -305,13 +309,14 @@ test("saving needs an output folder", async () => {
   fireEvent.click(screen.getByRole("checkbox", { name: /big\.jpg/ }));
 
   expect(screen.getByRole("button", { name: "Save 1 image" })).toBeDisabled();
-  expect(screen.getByText("Choose an output folder first.")).toBeInTheDocument();
+  expect(screen.getByText("No folder chosen yet")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Choose output folder…" })).toHaveClass("btn-primary");
 });
 
 test("explains an empty result and a page with only small images", async () => {
   backend(scanAnswers([]));
   render(<App />);
-  expect(screen.getByText("Paste the address of a page to list its images.")).toBeInTheDocument();
+  expect(screen.getByText("Paste the address of a page to list its images")).toBeInTheDocument();
 
   scan();
   expect(await screen.findByText(/Found 0 images\. The page may need a login/)).toBeInTheDocument();
@@ -380,7 +385,7 @@ test("moving originals to the Recycle Bin is opt-in, and moved images leave the 
   const option = screen.getByRole("checkbox", { name: "Move WebP and AVIF originals to Recycle Bin" });
   expect(option).not.toBeChecked();
   fireEvent.click(option);
-  fireEvent.click(screen.getByRole("button", { name: "WEBP (2)" }));
+  fireEvent.click(screen.getByRole("button", { name: "WEBP 2" }));
   fireEvent.click(screen.getByRole("button", { name: "Save 2 images" }));
 
   expect(

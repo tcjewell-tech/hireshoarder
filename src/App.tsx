@@ -1,7 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import "./App.css";
+import ContactSheet from "./ContactSheet";
 import ImageBrowser from "./ImageBrowser";
+import Segmented from "./Segmented";
 import { plural } from "./format";
 import type { ImageInfo, SaveOutcome, TypeSummary } from "./types";
 
@@ -310,7 +312,7 @@ function App() {
   const selectNone = useCallback(() => setSelected(new Set()), []);
 
   const web = source === "web";
-  let status = web ? "Paste the address of a page to list its images." : "Choose a folder to list its images.";
+  let status = web ? "Paste the address of a page to list its images" : "Choose a folder to list its images";
   if (loading) {
     status = `Loading ${progress.done} of ${progress.total}…`;
   } else if (progress && images.length === 0 && saveResult) {
@@ -330,171 +332,167 @@ function App() {
 
   return (
     <main className="shell">
-      <h1>HiResHoard</h1>
-
-      <section className="panel" aria-labelledby="source-heading">
-        <div className="row toolbar">
-          <h2 id="source-heading">1. Source</h2>
-          <div className="segmented" role="group" aria-label="Source">
-            {(["web", "folder"] as const).map((option) => (
+      <section className="source" aria-label="Source">
+        <div className="row">
+          <h1>HiResHoard</h1>
+          <Segmented
+            label="Source"
+            options={{ web: "Website", folder: "Folder" }}
+            value={source}
+            onChange={changeSource}
+          />
+          {web ? (
+            <form
+              className="source-pick"
+              onSubmit={(event) => {
+                event.preventDefault();
+                scan("scan_page", { url: pageUrl });
+              }}
+            >
+              <input
+                className="input"
+                type="text"
+                inputMode="url"
+                autoFocus
+                spellCheck={false}
+                aria-label="Web page address"
+                placeholder="https://example.com/gallery"
+                value={pageUrl}
+                onChange={(event) => setPageUrl(event.currentTarget.value)}
+              />
               <button
-                key={option}
-                type="button"
-                className="btn btn-ghost"
-                aria-pressed={source === option}
-                onClick={() => changeSource(option)}
+                type="submit"
+                className={`btn ${images.length ? "btn-secondary" : "btn-primary"}`}
+                disabled={scanning || !pageUrl.trim()}
               >
-                {option === "web" ? "Website" : "Folder"}
+                {scanning ? "Scanning…" : "Scan page"}
               </button>
-            ))}
-          </div>
+            </form>
+          ) : (
+            <div className="source-pick">
+              <button
+                type="button"
+                className={`btn ${images.length ? "btn-secondary" : "btn-primary"}`}
+                disabled={scanning}
+                onClick={() =>
+                  pickFolder((picked) => {
+                    setSourceFolder(picked);
+                    scan("scan_folder", { folder: picked });
+                  })
+                }
+              >
+                Choose source folder…
+              </button>
+              {sourceFolder && (
+                <p className="path" title={sourceFolder}>
+                  {sourceFolder}
+                </p>
+              )}
+            </div>
+          )}
         </div>
-        {web ? (
-          <form
-            className="row"
-            onSubmit={(event) => {
-              event.preventDefault();
-              scan("scan_page", { url: pageUrl });
-            }}
-          >
-            <input
-              className="input"
-              type="text"
-              inputMode="url"
-              autoFocus
-              spellCheck={false}
-              aria-label="Web page address"
-              placeholder="https://example.com/gallery"
-              value={pageUrl}
-              onChange={(event) => setPageUrl(event.currentTarget.value)}
-            />
-            <button
-              type="submit"
-              className={`btn ${images.length ? "btn-secondary" : "btn-primary"}`}
-              disabled={scanning || !pageUrl.trim()}
-            >
-              {scanning ? "Scanning…" : "Scan page"}
-            </button>
-          </form>
-        ) : (
-          <div className="row">
-            <button
-              type="button"
-              className={`btn ${images.length ? "btn-secondary" : "btn-primary"}`}
-              disabled={scanning}
-              onClick={() =>
-                pickFolder((picked) => {
-                  setSourceFolder(picked);
-                  scan("scan_folder", { folder: picked });
-                })
-              }
-            >
-              Choose source folder…
-            </button>
-            {sourceFolder && (
-              <p className="path folder-path" title={sourceFolder}>
-                {sourceFolder}
-              </p>
-            )}
-          </div>
-        )}
-        {loading && <progress className="progress" value={progress.done} max={progress.total} />}
-        <p className="muted num" role="status">
-          {status}
-        </p>
         {error && (
           <p className="error" role="alert">
             {error}
           </p>
         )}
+        {loading && (
+          <progress className="progress" aria-label="Images loaded" value={progress.done} max={progress.total} />
+        )}
       </section>
 
-      <section className="panel folder" aria-labelledby="folder-heading">
-        <h2 id="folder-heading">2. Output folder</h2>
-        <p className={folder ? "path folder-path" : "muted folder-path"} title={folder}>
-          {folder || "No folder chosen yet."}
+      <div className={images.length > 0 ? "stage" : "stage stage-empty"}>
+        {images.length === 0 && <ContactSheet blank={progress !== null} />}
+        <p className="muted status" role="status">
+          {status}
         </p>
-        <button
-          type="button"
-          className="btn btn-secondary"
-          onClick={() =>
-            pickFolder((picked) => {
-              setFolder(picked);
-              localStorage.setItem(FOLDER_KEY, picked);
-            })
-          }
-        >
-          Choose output folder…
-        </button>
-      </section>
+        {images.length > 0 && (
+          <ImageBrowser
+            images={visible}
+            thumbs={thumbs}
+            selected={selected}
+            selectedCount={toSave.length}
+            types={types}
+            // Images still loading would miss the tick, so types wait until all are in.
+            typesDisabled={loading}
+            onToggleType={toggleType}
+            hiddenCount={hiddenCount}
+            hideSmall={hideSmall}
+            onHideSmallChange={setHideSmall}
+            onToggle={toggle}
+            onSelectAll={selectAll}
+            onSelectNone={selectNone}
+          />
+        )}
+      </div>
 
-      {/* The save bar outlives the last image, so the result of the save stays readable. */}
-      {(images.length > 0 || saveResult) && (
-        <>
-          {images.length > 0 && (
-            <ImageBrowser
-              images={visible}
-              thumbs={thumbs}
-              selected={selected}
-              selectedCount={toSave.length}
-              types={types}
-              // Images still loading would miss the tick, so types wait until all are in.
-              typesDisabled={loading}
-              onToggleType={toggleType}
-              hiddenCount={hiddenCount}
-              hideSmall={hideSmall}
-              onHideSmallChange={setHideSmall}
-              onToggle={toggle}
-              onSelectAll={selectAll}
-              onSelectNone={selectNone}
-            />
-          )}
-
-          {/* Sticks to the bottom of the window so saving never needs a scroll past the grid. */}
-          <section className="savebar" aria-label="Save">
-            <label className="check">
-              Save as
-              <select
-                className="input select"
-                value={convertTo}
-                onChange={(event) => {
-                  const next: ConvertTo = event.currentTarget.value === "png" ? "png" : "jpg";
-                  setConvertTo(next);
-                  localStorage.setItem(CONVERT_KEY, next);
-                }}
-              >
-                <option value="jpg">JPG</option>
-                <option value="png">PNG</option>
-              </select>
-            </label>
-            {!web && (
-              <label className="check">
-                <input
-                  type="checkbox"
-                  checked={recycleOriginals}
-                  disabled={saving}
-                  onChange={(event) => {
-                    setRecycleOriginals(event.currentTarget.checked);
-                    localStorage.setItem(RECYCLE_KEY, String(event.currentTarget.checked));
-                  }}
-                />
-                Move WebP and AVIF originals to Recycle Bin
-              </label>
-            )}
-            <p className={saveResult?.failed ? "error savebar-status" : "muted savebar-status"} role="status">
-              {saveResult?.text || (!folder && "Choose an output folder first.")}
+      <section className="savebar" aria-label="Save">
+        <p className={saveResult?.failed ? "error savebar-status" : "savebar-status"} role="status">
+          {saveResult?.text}
+        </p>
+        <div className="row">
+          <div className="output">
+            <h2>Output folder</h2>
+            <p className={folder ? "path" : "path muted"} title={folder}>
+              {folder || "No folder chosen yet"}
             </p>
-            <button
-              type="button"
-              className="btn btn-primary"
-              disabled={saving || toSave.length === 0 || !folder}
-              onClick={save}
-            >
-              {saving ? "Saving…" : toSave.length ? `Save ${plural(toSave.length, "image")}` : "Save selected"}
-            </button>
-          </section>
-        </>
-      )}
+          </div>
+          <button
+            type="button"
+            // The next step when images are ticked but have nowhere to go.
+            className={`btn ${toSave.length > 0 && !folder ? "btn-primary" : "btn-secondary"}`}
+            onClick={() =>
+              pickFolder((picked) => {
+                setFolder(picked);
+                localStorage.setItem(FOLDER_KEY, picked);
+              })
+            }
+          >
+            Choose output folder…
+          </button>
+          {/* These outlive the last image, so the bar does not jump when a save empties the list. */}
+          {(images.length > 0 || saveResult) && (
+            <>
+              {!web && (
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={recycleOriginals}
+                    disabled={saving}
+                    onChange={(event) => {
+                      setRecycleOriginals(event.currentTarget.checked);
+                      localStorage.setItem(RECYCLE_KEY, String(event.currentTarget.checked));
+                    }}
+                  />
+                  Move WebP and AVIF originals to Recycle Bin
+                </label>
+              )}
+              <div className="row save-actions">
+                <div className="check">
+                  <span aria-hidden="true">Save as</span>
+                  <Segmented
+                    label="Save as"
+                    options={{ jpg: "JPG", png: "PNG" }}
+                    value={convertTo}
+                    onChange={(next) => {
+                      setConvertTo(next);
+                      localStorage.setItem(CONVERT_KEY, next);
+                    }}
+                  />
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={saving || toSave.length === 0 || !folder}
+                  onClick={save}
+                >
+                  {saving ? "Saving…" : toSave.length ? `Save ${plural(toSave.length, "image")}` : "Save selected"}
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      </section>
     </main>
   );
 }

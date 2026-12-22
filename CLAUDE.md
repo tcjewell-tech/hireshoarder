@@ -42,6 +42,7 @@ Two extra tests are skipped by default: one needs the internet, one puts a tiny 
 | `src-tauri/src/recycle.rs` | Moves a converted original to the Recycle Bin (the only `unsafe` code) |
 | `src-tauri/src/output.rs` | Safe file names and collision-safe writes |
 | `src/App.tsx`, `src/ImageBrowser.tsx` | The one screen and its grid/list |
+| `src/Segmented.tsx`, `src/ContactSheet.tsx` | The switch control; the pencil line and the film on the empty screen |
 | `src/format.ts` | Pure display helpers |
 
 ## Architecture rule: side effects live in Rust

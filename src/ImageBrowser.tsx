@@ -1,5 +1,7 @@
 import { memo, useState } from "react";
-import { formatBytes, formatDimensions, plural } from "./format";
+import { PencilMark } from "./ContactSheet";
+import Segmented from "./Segmented";
+import { formatBytes, formatDimensions, tileShape } from "./format";
 import type { ImageInfo, TypeSummary } from "./types";
 
 interface Props {
@@ -24,65 +26,48 @@ const ImageBrowser = memo(function ImageBrowser(props: Props) {
   const { images, thumbs, selected, selectedCount } = props;
   const [view, setView] = useState<View>("grid");
 
-  const preview = (image: ImageInfo, className: string) => {
-    const src = thumbs[image.url];
-    return src ? <img className={className} src={src} alt="" /> : <span className={className} />;
-  };
-
   return (
-    <section className="panel" aria-labelledby="images-heading">
+    <section aria-label="Images">
       <div className="row toolbar">
-        <h2 id="images-heading">Images</h2>
-        <p className="muted num toolbar-count">
-          {selectedCount} of {plural(images.length, "image")} selected
+        <p className="num">
+          {selectedCount} of {images.length} selected
           {props.hideSmall && props.hiddenCount > 0 && ` · ${props.hiddenCount} small hidden`}
         </p>
-        <label className="check">
-          <input
-            type="checkbox"
-            checked={props.hideSmall}
-            onChange={(event) => props.onHideSmallChange(event.currentTarget.checked)}
-          />
-          Hide small images
-        </label>
-      </div>
-
-      <div className="row toolbar">
-        <div className="segmented" role="group" aria-label="View">
-          {(["grid", "list"] as const).map((option) => (
+        <div className="row choices">
+          <button type="button" className="btn btn-ghost" onClick={props.onSelectAll}>
+            Select all
+          </button>
+          <button type="button" className="btn btn-ghost" onClick={props.onSelectNone} disabled={selectedCount === 0}>
+            Select none
+          </button>
+        </div>
+        <div className="row choices" role="group" aria-labelledby="types-label">
+          <span id="types-label" className="muted">
+            Select by type
+          </span>
+          {props.types.map(({ type, count, picked }) => (
             <button
-              key={option}
+              key={type}
               type="button"
               className="btn btn-ghost"
-              aria-pressed={view === option}
-              onClick={() => setView(option)}
+              aria-pressed={picked}
+              disabled={props.typesDisabled}
+              onClick={() => props.onToggleType(type)}
             >
-              {option === "grid" ? "Grid" : "List"}
+              {type.toUpperCase()} <span className="num">{count}</span>
             </button>
           ))}
         </div>
-        <button type="button" className="btn btn-ghost" onClick={props.onSelectAll}>
-          Select all
-        </button>
-        <button type="button" className="btn btn-ghost" onClick={props.onSelectNone} disabled={selectedCount === 0}>
-          Select none
-        </button>
-        <div className="row" role="group" aria-labelledby="types-label">
-          <span id="types-label">Select by type</span>
-          <div className="segmented">
-            {props.types.map(({ type, count, picked }) => (
-              <button
-                key={type}
-                type="button"
-                className="btn btn-ghost num"
-                aria-pressed={picked}
-                disabled={props.typesDisabled}
-                onClick={() => props.onToggleType(type)}
-              >
-                {type.toUpperCase()} ({count})
-              </button>
-            ))}
-          </div>
+        <div className="row toolbar-end">
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={props.hideSmall}
+              onChange={(event) => props.onHideSmallChange(event.currentTarget.checked)}
+            />
+            Hide small images
+          </label>
+          <Segmented label="View" options={{ grid: "Grid", list: "List" }} value={view} onChange={setView} />
         </div>
       </div>
 
@@ -93,21 +78,25 @@ const ImageBrowser = memo(function ImageBrowser(props: Props) {
           {images.map((image) => {
             const isSelected = selected.has(image.url);
             const fileName = `${image.fileStem}.${image.extension}`;
+            const shape = tileShape(image.width, image.height);
             return (
-              <li key={image.url}>
+              <li key={image.url} data-shape={shape}>
                 <label className="tile" data-selected={isSelected}>
-                  {preview(image, "thumb")}
+                  <span className="frame">
+                    <img className="thumb" data-shape={shape} src={thumbs[image.url]} alt="" />
+                    <PencilMark />
+                  </span>
                   <span className="tile-name">
                     <input
                       type="checkbox"
                       checked={isSelected}
                       onChange={() => props.onToggle(image.url)}
                     />
-                    <span className="path clamp" title={fileName}>
+                    <span className="path" title={fileName}>
                       {fileName}
                     </span>
                   </span>
-                  <span className="muted num">
+                  <span className="muted num tile-meta">
                     {formatDimensions(image.width, image.height)} · {formatBytes(image.byteLen)}
                   </span>
                 </label>
@@ -145,8 +134,10 @@ const ImageBrowser = memo(function ImageBrowser(props: Props) {
                       onChange={() => props.onToggle(image.url)}
                     />
                   </td>
-                  <td>{preview(image, "thumb-sm")}</td>
-                  <td className="path">{fileName}</td>
+                  <td>
+                    <img className="thumb-sm" src={thumbs[image.url]} alt="" />
+                  </td>
+                  <td className="name">{fileName}</td>
                   <td className="num numeric">{formatDimensions(image.width, image.height)}</td>
                   <td className="num numeric">{formatBytes(image.byteLen)}</td>
                   <td>{image.extension.toUpperCase()}</td>

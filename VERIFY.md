@@ -190,6 +190,31 @@ Upgraded `scrape.rs`, `images.rs`, and `lib.rs` to prefer full-resolution origin
 - `npm run tauri build -- --bundles nsis`: exit 0, produced `HiResHoard_0.1.0_x64-setup.exe` (3.20 MiB).
 - Ran the NSIS installer silently over the installed copy: exit 0, updated `hireshoard.exe` to the newly built release binary (10,413,568 bytes).
 
+## Contact-sheet look (2026-12-22)
+
+Restyled the whole window (ADR-018). No new dependencies.
+
+### [verified] checks
+
+| Command | Where | Result |
+|---|---|---|
+| `npm run lint` | repo root | exit 0 |
+| `npm test` | repo root | exit 0. 3 test files, 30 tests passed |
+| `npm run build` | repo root | exit 0. 23 modules transformed |
+| `cargo fmt --check` | `src-tauri/` | exit 0 |
+| `cargo clippy -- -D warnings` | `src-tauri/` | exit 0 |
+| `cargo test` | `src-tauri/` | exit 0. 46 passed, 2 ignored |
+
+### [verified] behaviour
+
+- Looked at screenshots from headless Edge with a fake backend and stock photos: empty screen, grid, list, one type picked, loading, scan error, nothing found, no output folder, and a save with originals moved. Light or dark varied by state; grid and empty screen in both. Sizes: 1100 x 728, 1920 x 1040, and the 560 x 480 minimum. No sideways scroll.
+- The production build shows the same grid as the dev server.
+
+### [asserted]
+
+- The desktop window looks the same as headless Edge (WebView2 uses the same engine; the installed version is above the one ADR-018 needs).
+- Previews of 480 pixels do not slow down large folders.
+
 ## Never tested
 
 - The CI workflow on a pull request (only the push trigger has run).

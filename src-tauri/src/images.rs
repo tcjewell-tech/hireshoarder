@@ -32,7 +32,7 @@ pub fn is_image_extension(ext: &str) -> bool {
 }
 
 /// Longest side of a preview, in pixels.
-pub const THUMBNAIL_SIZE: u32 = 320;
+pub const THUMBNAIL_SIZE: u32 = 480;
 /// Most downloaded bytes kept in memory for one scan. A hostile page cannot push past this.
 pub const CACHE_BUDGET_BYTES: usize = 1024 * 1024 * 1024;
 /// Largest AVIF frame that will be decoded, in pixels. At the widest pixel type (16-bit RGBA,
@@ -684,7 +684,7 @@ pub(crate) mod tests {
         .unwrap();
         assert_eq!(inspected.preview.kind, PreviewKind::Jpeg);
         let thumb = decode(&inspected.preview.bytes, ImageFormat::Jpeg).unwrap();
-        assert_eq!((thumb.width(), thumb.height()), (320, 160));
+        assert_eq!((thumb.width(), thumb.height()), (480, 240));
 
         // Opaque small PNG also produces a JPEG preview at its native size.
         let tiny = inspect("https://example.com/b", sample(20, 10, ImageFormat::Png)).unwrap();
