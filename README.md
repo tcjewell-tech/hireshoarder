@@ -1,4 +1,4 @@
-# HiResHoard
+# HiResHoarder
 
 Personal desktop image manager. Tauri v2 (React + TypeScript frontend, Rust backend).
 

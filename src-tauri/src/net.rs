@@ -86,7 +86,7 @@ impl Http {
     pub fn new() -> reqwest::Result<Self> {
         let base = || {
             reqwest::Client::builder()
-                .user_agent(concat!("HiResHoard/", env!("CARGO_PKG_VERSION")))
+                .user_agent(concat!("HiResHoarder/", env!("CARGO_PKG_VERSION")))
                 .connect_timeout(Duration::from_secs(15))
                 .read_timeout(Duration::from_secs(30))
                 // A proxy would do the DNS lookup instead of the resolver above, so proxies are not used.
