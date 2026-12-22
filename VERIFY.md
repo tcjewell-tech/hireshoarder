@@ -190,6 +190,20 @@ Upgraded `scrape.rs`, `images.rs`, and `lib.rs` to prefer full-resolution origin
 - `npm run tauri build -- --bundles nsis`: exit 0, produced `HiResHoard_0.1.0_x64-setup.exe` (3.20 MiB).
 - Ran the NSIS installer silently over the installed copy: exit 0, updated `hireshoard.exe` to the newly built release binary (10,413,568 bytes).
 
+## Dragon app icon (2026-12-22)
+
+### [verified]
+
+- Lint, 29 frontend tests, frontend build, `cargo fmt --check`, clippy and 46 Rust tests (2 skipped by default) all pass.
+- `icon.ico` holds 16, 24, 32, 48, 64 and 256 px versions with transparent corners. The concept was viewed at 16 to 64 px on light and dark backgrounds and stays readable.
+- `npx tauri build --debug --no-bundle`: exit 0. The icon read back out of the built `hireshoard.exe` is the dragon.
+- `npm run tauri build -- --bundles nsis`: exit 0, 3.26 MiB installer. Installed silently over the old copy: exit 0. The installed exe matches the build except for the 3-byte bundle-type tag Tauri writes.
+- The picture Windows returns for the desktop shortcut is the dragon.
+
+### [asserted]
+
+- The window and taskbar show the same icon, because Windows takes it from the exe. Not checked on screen.
+
 ## Never tested
 
 - The CI workflow on a pull request (only the push trigger has run).
