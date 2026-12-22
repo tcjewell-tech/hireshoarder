@@ -1,0 +1,9 @@
+<!-- Source of the app icon: one frame of film, marked as a pick.
+     Rebuild: npx tauri icon src-tauri/icons/icon.svg -o <temp folder>, then copy the four files this folder holds. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect x="16" y="16" width="480" height="480" rx="104" fill="#262628"/>
+  <rect x="104" y="128" width="304" height="256" fill="#e4e4e5"/>
+  <path d="M104 330L196 206L262 292L318 226L408 330V384H104z" fill="#5c5c60"/>
+  <circle cx="338" cy="184" r="26" fill="#a1a1a6"/>
+  <path d="M46 116C170 96 320 108 426 98C438 190 422 300 432 408C330 420 190 402 82 414C70 310 96 190 86 56" fill="none" stroke="#ffc83d" stroke-width="36" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
