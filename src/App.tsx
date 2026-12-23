@@ -330,7 +330,7 @@ function App() {
 
   return (
     <main className="shell">
-      <h1>HiResHoard</h1>
+      <h1>HiResHoarder</h1>
 
       <section className="panel" aria-labelledby="source-heading">
         <div className="row toolbar">

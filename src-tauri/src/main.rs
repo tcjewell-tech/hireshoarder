@@ -2,5 +2,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    hireshoard_lib::run()
+    hireshoarder_lib::run()
 }
