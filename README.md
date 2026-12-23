@@ -25,6 +25,8 @@ npm run release
 
 This leaves your user folder path out of the app and adds the license texts. The installer is written to `src-tauri/target/release/bundle/nsis/`.
 
+GitHub runs the same command for every version tag (such as `v0.2.0`), or when you select **Run workflow** on the [Installer page](https://github.com/tcjewell-tech/hireshoarder/actions/workflows/installer.yml). Download the installer from the finished run. It is not published by itself.
+
 ## Check it
 
 ```
