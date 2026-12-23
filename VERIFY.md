@@ -212,6 +212,27 @@ Renamed active references from `HiResHoard` / `hireshoard` to `HiResHoarder` / `
 - The Recycle Bin ignored test (`moves_a_file_out_of_its_folder`) was not re-run because runtime Recycle Bin logic did not change.
 - Packaging and installing a renamed `HiResHoarder` NSIS installer was not run in this change.
 
+## Dragon app icon (2026-12-22)
+
+### [verified]
+
+- Lint, 29 frontend tests, frontend build, `cargo fmt --check`, clippy and 46 Rust tests (2 skipped by default) all pass.
+- `icon.ico` holds 16, 24, 32, 48, 64 and 256 px versions with transparent corners. The concept was viewed at 16 to 64 px on light and dark backgrounds and stays readable.
+- `npx tauri build --debug --no-bundle`: exit 0. The icon read back out of the built `hireshoard.exe` is the dragon.
+- `npm run tauri build -- --bundles nsis`: exit 0, 3.26 MiB installer. Installed silently over the old copy: exit 0. The installed exe matches the build except for the 3-byte bundle-type tag Tauri writes.
+- The picture Windows returns for the desktop shortcut is the dragon.
+
+### [verified] together with the rename
+
+- After merging the rename: lint, 29 frontend tests, frontend build, `cargo fmt --check`, clippy and 46 Rust tests (2 skipped by default) all pass.
+- `npm run tauri build -- --bundles nsis`: exit 0, `HiResHoarder_0.1.0_x64-setup.exe` (3.33 MiB). The setup file has the dragon icon (`installerIcon`).
+- The release exe was run on a hidden Windows desktop. The window title, page title and main heading all read "HiResHoarder", and the window's own icon is the dragon.
+- Silent install into a new folder: exit 0. It sits beside the old `HiResHoard` install, with its own desktop and Start menu shortcuts.
+
+### [asserted]
+
+- The taskbar button shows the same icon, because Windows takes it from the window or the exe. Not checked on screen.
+
 ## Never tested
 
 - The CI workflow on a pull request (only the push trigger has run).
