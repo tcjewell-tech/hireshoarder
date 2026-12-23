@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 
 const LICENSE_FILE = /^(licen[sc]e|copying|notice|unlicense|copyright)/i;
 const NOTICES = "THIRD-PARTY-LICENSES.txt";
-const SOURCE_URL = "https://github.com/tcjewell-tech/hireshoard";
+const SOURCE_URL = "https://github.com/tcjewell-tech/hireshoarder";
 
 /** Returns the needles found in a binary, in any letter case, with either slash, as UTF-8 or UTF-16. */
 export function findLeaks(bytes, needles) {
