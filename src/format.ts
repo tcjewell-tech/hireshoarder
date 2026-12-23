@@ -17,3 +17,8 @@ export function formatDimensions(width: number, height: number): string {
 export function plural(count: number, noun: string): string {
   return `${count} ${noun}${count === 1 ? "" : "s"}`;
 }
+
+/** Tile width per unit of height. Banners and tall strips are capped, or their caption would not fit. */
+export function tileShape(width: number, height: number): number {
+  return Math.min(Math.max(width / height, 0.66), 2.5);
+}

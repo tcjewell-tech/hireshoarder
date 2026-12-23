@@ -258,6 +258,37 @@ Renamed active references from `HiResHoard` / `hireshoard` to `HiResHoarder` / `
 
 - The taskbar button shows the same icon, because Windows takes it from the window or the exe. Not checked on screen.
 
+## Contact-sheet look (2026-12-22)
+
+Restyled the whole window (ADR-018). No new dependencies.
+
+### [verified] checks
+
+| Command | Where | Result |
+|---|---|---|
+| `npm run lint` | repo root | exit 0 |
+| `npm test` | repo root | exit 0. 3 test files, 30 tests passed |
+| `npm run build` | repo root | exit 0. 23 modules transformed |
+| `cargo fmt --check` | `src-tauri/` | exit 0 |
+| `cargo clippy -- -D warnings` | `src-tauri/` | exit 0 |
+| `cargo test` | `src-tauri/` | exit 0. 46 passed, 2 ignored |
+
+### [verified] behaviour
+
+- Looked at screenshots from headless Edge with a fake backend and stock photos: empty screen, grid, list, one type picked, loading, scan error, nothing found, no output folder, and a save with originals moved. Light or dark varied by state; grid and empty screen in both. Sizes: 1100 x 728, 1920 x 1040, and the 560 x 480 minimum. No sideways scroll.
+- The production build shows the same grid as the dev server.
+
+### [verified] together with the hardening, the rename and the dragon icon
+
+- After merging all three: lint, 33 frontend tests, frontend build (23 modules), `cargo fmt --check`, clippy and 50 Rust tests (2 skipped by default) all pass.
+- The save locks from the hardening work in the new layout: the source switch and "Scan page" are disabled during a save.
+- The production build, served to headless Edge with the CSP from `tauri.conf.json`, shows previews, the pencil line and the film strip. No CSP errors in the console.
+
+### [asserted]
+
+- The desktop window looks the same as headless Edge (WebView2 uses the same engine; the installed version is above the one ADR-018 needs).
+- Previews of 480 pixels do not slow down large folders.
+
 ## Never tested
 
 - The CI workflow on a pull request (only the push trigger has run).

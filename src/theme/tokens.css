@@ -4,23 +4,29 @@
 :root {
   color-scheme: light dark;
 
-  /* Color (light value, dark value) */
-  --color-bg: light-dark(#f7f8fa, #14161a);
-  --color-surface: light-dark(#ffffff, #1c1f25);
-  --color-border: light-dark(#d5d9e0, #343943);
-  --color-text: light-dark(#16181d, #e8eaee);
-  --color-text-muted: light-dark(#5b6472, #9aa3b2);
-  --color-accent: light-dark(#1d5fd1, #7aa7ff);
-  --color-accent-hover: light-dark(#174ca8, #9dbdff);
-  --color-accent-active: light-dark(#123d87, #b9d0ff);
-  --color-on-accent: light-dark(#ffffff, #0f1115);
+  /* Color (light value, dark value). Greys are neutral on purpose: a tinted window shifts how photos look. */
+  --color-bg: light-dark(#f0f0f0, #141415);
+  --color-surface: light-dark(#fcfcfc, #1c1c1e);
+  --color-raised: light-dark(#e6e6e7, #2a2a2d);
+  --color-border: color-mix(in srgb, var(--color-text) 12%, transparent);
+  --color-text: light-dark(#171717, #ededed);
+  --color-text-muted: light-dark(#5c5c60, #a1a1a6);
+  /* Grease-pencil yellow. Always a fill with dark text on it, never text itself. */
+  --color-accent: light-dark(#f9bc15, #ffc83d);
+  --color-accent-hover: light-dark(#eeae00, #ffd566);
+  --color-accent-active: light-dark(#dc9f00, #ffe08f);
+  --color-on-accent: #1a1500;
   --color-danger: light-dark(#b3261e, #ff8a80);
-  --color-focus: light-dark(#1d5fd1, #9dbdff);
-  /* A selected tile, row or view button: the surface with a little accent mixed in. */
-  --color-selected: color-mix(in srgb, var(--color-accent) 14%, var(--color-surface));
+  /* Yellow is too faint for a thin line on light grey, so the light theme uses the text color. */
+  --color-focus: light-dark(#171717, #ffc83d);
   --color-hover: color-mix(in srgb, var(--color-text) 7%, transparent);
+  /* The drawn film strip on the empty screen. */
+  --color-film: light-dark(#262628, #2a2a2d);
+  --color-frame: light-dark(#d9d9da, #8e8e93);
+  --color-ink: #171717;
 
-  /* Spacing scale (4px base) */
+  /* Spacing scale (4px base; the half step is for insets inside a control) */
+  --space-half: 2px;
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
@@ -30,39 +36,48 @@
   --space-12: 48px;
 
   /* Layout sizes */
-  --content-width: 72rem;
-  --thumb-size: 176px;
+  --control-height: 36px;
+  --row-height: 160px;
   --thumb-size-sm: 48px;
+  --field-width: 320px;
+  --path-width: 160px;
+  --sheet-width: 560px;
 
-  /* Shape */
-  --radius-sm: 4px;
-  --radius-md: 8px;
+  /* Shape. A control inside a control: 8 - 2 = 6. */
+  --radius-xs: 6px;
+  --radius-sm: 8px;
   --border-width: 1px;
   --focus-width: 2px;
+  --mark-width: 4px;
 
-  /* Type (steps of about 1.15) */
-  --font-sans: system-ui, "Segoe UI", sans-serif;
-  --font-mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  /* Type. Both families ship with Windows. Bahnschrift is for figures and the name. */
+  --font-sans: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --font-figures: Bahnschrift, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --text-xs: 0.75rem;
   --text-sm: 0.8125rem;
-  --text-base: 0.9375rem;
-  --text-lg: 1.0625rem;
-  --text-xl: 1.375rem;
+  --text-base: 0.875rem;
+  --text-lg: 1.125rem;
+  /* Bahnschrift draws heavier than Segoe UI, so figures use a lighter cut to match. */
+  --weight-figures: 300;
   --weight-normal: 400;
   --weight-strong: 600;
-  --leading: 1.5;
-  --leading-tight: 1.2;
+  --leading: 1.45;
 
   /* Motion and state */
-  --transition-fast: 150ms ease-out;
-  --disabled-opacity: 0.5;
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --transition-fast: 150ms var(--ease);
+  --transition-mark: 320ms var(--ease);
+  --press-scale: 0.98;
+  --disabled-opacity: 0.45;
 
   accent-color: var(--color-accent);
-  caret-color: var(--color-accent);
 }
 
 @media (prefers-reduced-motion: reduce) {
   :root {
     --transition-fast: 0ms;
+    --transition-mark: 0ms;
+    --press-scale: 1;
   }
 }
 
@@ -82,22 +97,22 @@ body {
 }
 
 h1,
-h2 {
+h2,
+p {
   margin: 0;
-  font-weight: var(--weight-strong);
-  line-height: var(--leading-tight);
 }
 
 h1 {
-  font-size: var(--text-xl);
+  font-family: var(--font-figures);
+  font-size: var(--text-lg);
+  font-weight: var(--weight-normal);
+  /* Centre on the letters, not on the line box. */
+  text-box: trim-both cap alphabetic;
 }
 
 h2 {
-  font-size: var(--text-lg);
-}
-
-p {
-  margin: 0;
+  font-size: var(--text-base);
+  font-weight: var(--weight-strong);
 }
 
 .muted {
@@ -106,17 +121,17 @@ p {
 
 /* Dimensions, counts and file sizes: digits line up in columns. */
 .num {
+  font-family: var(--font-figures);
   font-variant-numeric: tabular-nums;
-}
-
-td.num {
-  white-space: nowrap;
+  font-weight: var(--weight-figures);
 }
 
 .input {
   flex: 1;
   min-width: 0;
-  padding: var(--space-2) var(--space-3);
+  height: var(--control-height);
+  box-sizing: border-box;
+  padding: 0 var(--space-3);
   border: var(--border-width) solid var(--color-border);
   border-radius: var(--radius-sm);
   background: var(--color-bg);
@@ -134,18 +149,21 @@ td.num {
 }
 
 .btn {
-  padding: var(--space-2) var(--space-4);
+  height: var(--control-height);
+  box-sizing: border-box;
+  padding: 0 var(--space-4);
   border: var(--border-width) solid transparent;
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--color-text);
   font: inherit;
-  font-weight: var(--weight-strong);
   white-space: nowrap;
   cursor: pointer;
   transition:
     background-color var(--transition-fast),
-    border-color var(--transition-fast);
+    border-color var(--transition-fast),
+    color var(--transition-fast),
+    transform var(--transition-fast);
 }
 
 .btn:focus-visible,
@@ -153,6 +171,15 @@ td.num {
 input[type="checkbox"]:focus-visible {
   outline: var(--focus-width) solid var(--color-focus);
   outline-offset: var(--focus-width);
+}
+
+/* The address field is focused on start: the ring sits on its border, not around it. */
+.input:focus-visible {
+  outline-offset: calc(-1 * var(--border-width));
+}
+
+.btn:active:not(:disabled) {
+  transform: scale(var(--press-scale));
 }
 
 .btn:disabled {
@@ -163,6 +190,7 @@ input[type="checkbox"]:focus-visible {
 .btn-primary {
   background: var(--color-accent);
   color: var(--color-on-accent);
+  font-weight: var(--weight-strong);
 }
 
 .btn-primary:hover:not(:disabled) {
@@ -173,20 +201,39 @@ input[type="checkbox"]:focus-visible {
   background: var(--color-accent-active);
 }
 
+/* Nothing to do yet: a grey button, not a washed-out yellow one. */
+.btn-primary:disabled {
+  background: var(--color-raised);
+  color: var(--color-text);
+}
+
 .btn-secondary {
-  border-color: var(--color-border);
-  background: var(--color-surface);
+  background: var(--color-raised);
 }
 
 .btn-secondary:hover:not(:disabled) {
-  border-color: var(--color-text-muted);
+  border-color: var(--color-border);
 }
 
-.btn-secondary:active:not(:disabled),
-.btn-ghost:active:not(:disabled) {
-  background: var(--color-selected);
+.btn-ghost {
+  padding: 0 var(--space-3);
+  color: var(--color-text-muted);
 }
 
 .btn-ghost:hover:not(:disabled) {
   background: var(--color-hover);
+  color: var(--color-text);
+}
+
+.btn-ghost[aria-pressed="true"] {
+  border-color: var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text);
+}
+
+input[type="checkbox"] {
+  flex: none;
+  width: var(--space-4);
+  height: var(--space-4);
+  margin: 0;
 }

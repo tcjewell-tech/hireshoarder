@@ -1,88 +1,28 @@
 /* Layout only. Colors, sizes and spacing come from theme/tokens.css. */
 
+/* Source on top, images in the middle, output at the bottom. Only the middle scrolls. */
 .shell {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-  max-width: var(--content-width);
-  min-height: 100vh;
-  box-sizing: border-box;
-  margin: 0 auto;
-  padding: var(--space-6) var(--space-6) 0;
-}
-
-.panel {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-  padding: var(--space-4);
-  border: var(--border-width) solid var(--color-border);
-  border-radius: var(--radius-md);
-  background: var(--color-surface);
-}
-
-/* One line: heading, path, button. */
-.folder {
-  flex-direction: row;
-  align-items: center;
-  gap: var(--space-4);
-}
-
-.folder-path {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.path {
-  font-family: var(--font-mono);
-  font-size: var(--text-sm);
-  overflow-wrap: anywhere;
-}
-
-.clamp {
-  display: -webkit-box;
-  /* File names have no spaces; break anywhere so the first line fills before wrapping. */
-  word-break: break-all;
-  overflow: hidden;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-}
-
-.error {
-  color: var(--color-danger);
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  height: 100vh;
 }
 
 .row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-2);
+  gap: var(--space-2) var(--space-3);
 }
 
-.toolbar {
-  gap: var(--space-2) var(--space-4);
+.path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.toolbar-count {
-  flex: 1;
-}
-
-.segmented {
-  display: flex;
-  border: var(--border-width) solid var(--color-border);
-  border-radius: var(--radius-sm);
-}
-
-.segmented .btn {
-  border-radius: 0;
-}
-
-.segmented .btn[aria-pressed="true"] {
-  background: var(--color-selected);
+.error {
+  color: var(--color-danger);
 }
 
 .check {
@@ -91,60 +31,266 @@
   gap: var(--space-2);
 }
 
-.select {
+.segmented {
+  display: flex;
   flex: none;
+  box-sizing: border-box;
+  height: var(--control-height);
+  padding: var(--space-half);
+  border-radius: var(--radius-sm);
+  background: var(--color-raised);
 }
 
+.segmented .btn {
+  height: 100%;
+  border-radius: var(--radius-xs);
+}
+
+/* Source */
+
+.source {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-6);
+  border-bottom: var(--border-width) solid var(--color-border);
+  background: var(--color-surface);
+}
+
+.source h1 {
+  margin-right: var(--space-3);
+}
+
+.source-pick {
+  display: flex;
+  flex: 1 1 var(--field-width);
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+/* Lies on the bottom border, so nothing moves when it comes and goes. */
 .progress {
+  position: absolute;
+  inset: auto 0 0;
   width: 100%;
-  height: var(--space-1);
+  height: var(--space-half);
+  border: 0;
+  background: transparent;
+  appearance: none;
 }
 
+.progress::-webkit-progress-bar {
+  background: transparent;
+}
+
+.progress::-webkit-progress-value {
+  background: var(--color-accent);
+}
+
+/* Images */
+
+.stage {
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  padding: var(--space-3) var(--space-6) var(--space-6);
+}
+
+.stage-empty {
+  align-items: center;
+  justify-content: safe center;
+  gap: var(--space-6);
+  text-align: center;
+}
+
+.stage-empty .status {
+  color: var(--color-text);
+  font-size: var(--text-lg);
+  text-wrap: balance;
+}
+
+/* Stays in view while the images scroll under it. */
+.toolbar {
+  position: sticky;
+  /* The stage's own top padding would leave a gap above the stuck toolbar. */
+  top: calc(-1 * var(--space-3));
+  z-index: 1;
+  margin: 0 calc(-1 * var(--space-6)) var(--space-3);
+  padding: var(--space-2) var(--space-6);
+  background: var(--color-bg);
+  column-gap: var(--space-4);
+}
+
+/* The toolbar wraps to several lines here and would cover the images. */
+@media (max-width: 60rem) {
+  .toolbar {
+    position: static;
+  }
+}
+
+.toolbar .btn-ghost {
+  padding: 0 var(--space-2);
+}
+
+.toolbar .segmented .btn-ghost {
+  padding: 0 var(--space-3);
+}
+
+.toolbar-end {
+  margin-left: auto;
+}
+
+.choices {
+  gap: var(--space-1);
+}
+
+/* Rows of equal height with every image whole: each tile takes width in proportion to its shape. */
 .grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(var(--thumb-size), 1fr));
-  gap: var(--space-3);
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-6) var(--space-4);
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
+.grid > li {
+  flex: attr(data-shape type(<number>), 1) 1 calc(attr(data-shape type(<number>), 1) * var(--row-height));
+  min-width: 0;
+}
+
+/* Fills the last row, so its images keep their normal size. */
+.grid::after {
+  content: "";
+  flex: 999 1 0;
+}
+
 .tile {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  height: 100%;
-  box-sizing: border-box;
-  padding: var(--space-2);
-  border: var(--border-width) solid var(--color-border);
-  border-radius: var(--radius-sm);
-  background: var(--color-bg);
+  display: block;
   cursor: pointer;
-  transition:
-    border-color var(--transition-fast),
-    background-color var(--transition-fast);
 }
 
-.tile:hover {
-  border-color: var(--color-text-muted);
-}
-
-.tile[data-selected="true"] {
-  border-color: var(--color-accent);
-  background: var(--color-selected);
-}
-
-.tile-name {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-2);
+.frame {
+  position: relative;
+  display: block;
+  margin-bottom: var(--space-2);
 }
 
 .thumb {
   display: block;
   width: 100%;
-  height: var(--thumb-size);
+  aspect-ratio: attr(data-shape type(<number>), 1);
+  background: var(--color-raised);
   object-fit: contain;
+}
+
+.frame .mark {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.mark {
+  overflow: visible;
+  pointer-events: none;
+}
+
+.mark path {
+  fill: none;
+  stroke: var(--color-accent);
+  stroke-width: var(--mark-width);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+
+/* The pencil line is wiped in from the left, as if drawn. */
+.tile .mark {
+  clip-path: inset(-10% 110% -10% -10%);
+  transition: clip-path var(--transition-mark);
+}
+
+.tile[data-selected="true"] .mark {
+  clip-path: inset(-10%);
+}
+
+/* One drawing, turned around, so neighbouring marks do not look stamped. */
+.grid > li:nth-child(even) .mark {
+  transform: scaleX(-1);
+}
+
+.grid > li:nth-child(3n) .mark {
+  transform: rotate(180deg);
+}
+
+.tile-name {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.tile-meta {
+  display: block;
+  overflow: hidden;
+  font-size: var(--text-xs);
+  font-weight: var(--weight-normal);
+  font-stretch: semi-condensed;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tile:hover .tile-name {
+  text-decoration: underline;
+  text-decoration-color: var(--color-text-muted);
+  text-underline-offset: var(--space-1);
+}
+
+.list {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.list th,
+.list td {
+  padding: var(--space-2) var(--space-3);
+  border-bottom: var(--border-width) solid var(--color-border);
+  text-align: left;
+}
+
+.list th {
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-normal);
+}
+
+.list .numeric {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.list .name {
+  width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.list tbody tr {
+  transition: background-color var(--transition-fast);
+}
+
+.list tbody tr:hover {
+  background: var(--color-hover);
+}
+
+.list tbody tr[data-selected="true"] {
+  background: var(--color-raised);
+  box-shadow: inset var(--mark-width) 0 var(--color-accent);
+}
+
+.list input {
+  display: block;
 }
 
 .thumb-sm {
@@ -154,56 +300,58 @@
   object-fit: contain;
 }
 
-.list {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: var(--text-sm);
+/* The film on the empty screen */
+
+.sheet {
+  width: min(100%, var(--sheet-width));
+  height: auto;
 }
 
-.list th,
-.list td {
-  padding: var(--space-2);
-  border-bottom: var(--border-width) solid var(--color-border);
-  text-align: left;
-  vertical-align: middle;
+.sheet .film {
+  fill: var(--color-film);
 }
 
-.list th {
-  color: var(--color-text-muted);
-  font-weight: var(--weight-strong);
+.sheet .hole {
+  fill: var(--color-bg);
 }
 
-.list .numeric {
-  text-align: right;
+.sheet .shot {
+  fill: var(--color-frame);
 }
 
-.list tbody tr {
-  transition: background-color var(--transition-fast);
+.sheet .scene {
+  fill: var(--color-ink);
+  fill-opacity: 0.22;
 }
 
-.list tbody tr:hover {
-  background: var(--color-bg);
+.sheet .scene:last-of-type {
+  fill-opacity: 0.6;
 }
 
-.list tbody tr[data-selected="true"] {
-  background: var(--color-selected);
-}
+/* Output */
 
 .savebar {
-  position: sticky;
-  bottom: 0;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2) var(--space-4);
-  /* Pushed to the window bottom when the page is short, and pulled out to the shell's edges. */
-  margin: auto calc(-1 * var(--space-6)) 0;
   padding: var(--space-3) var(--space-6);
   border-top: var(--border-width) solid var(--color-border);
   background: var(--color-surface);
 }
 
-.savebar-status {
-  flex: 1;
+.savebar-status:not(:empty) {
+  margin-bottom: var(--space-3);
+}
+
+.save-actions {
+  flex-wrap: nowrap;
+  margin-left: auto;
+}
+
+.output {
+  flex: 1 1 var(--path-width);
   min-width: 0;
+}
+
+.output h2 {
+  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-normal);
 }

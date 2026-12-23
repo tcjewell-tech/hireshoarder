@@ -116,3 +116,12 @@ Short records of choices that would otherwise surprise a future reader. Newest a
 **Why:** It replaces the stock Tauri logo and shows the name: a dragon guarding a hoard of images. The blue is the app's accent family. It stays readable at 16 px, so no separate small drawing is needed.
 **How:** The art was made with an AI image tool, then cropped to a rounded tile with transparent corners. To regenerate: `npx tauri icon src-tauri/icons/app-icon.png -o <temp folder>`, then copy only `32x32.png`, `128x128.png`, `128x128@2x.png` and `icon.ico` into `src-tauri/icons/`. Without `-o` the command also writes macOS, iOS, Android and Store files this Windows-only app does not use.
 **Consequence:** The master is a picture, not vector art, so it cannot be enlarged past 1024 px without losing sharpness.
+
+## ADR-018: Contact-sheet look, with output next to the save button
+
+*Changes the page layout of ADR-012. The order of use (source, then output folder) is the same.*
+
+**Decision:** Owner-requested restyle on 2026-12-22. The numbered panels are gone. The window is a top bar (source), a scrolling middle (images) and a bottom bar (output folder, format, save). The grid shows whole images in rows of equal height. The one accent colour is grease-pencil yellow; every grey is neutral.
+**Why:** The old screen gave most of its first view to forms and boxed each image twice. Neutral grey keeps photo colours true. Saving fails without an output folder, so the two controls sit together.
+**How:** The grid is CSS only: tiles read their shape from a `data-shape` attribute through typed `attr()`, which keeps the "no inline styles" rule. That needs a Chromium 133 or newer WebView2, which Windows updates by itself. Fonts are Segoe UI Variable and Bahnschrift, both part of Windows, so there is no font file and no new dependency. Previews went from 320 to 480 pixels on the longest side (ADR-010, ADR-015), because tiles are now wider.
+**Consequence:** On an older WebView2 every tile falls back to a square. Previews use about twice the memory they did. The dragon icon (ADR-017) keeps its blue tile, although blue is no longer the accent colour.
