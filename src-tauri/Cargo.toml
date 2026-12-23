@@ -3,7 +3,7 @@ name = "hireshoarder"
 version = "0.1.0"
 description = "Personal desktop image manager"
 license = "AGPL-3.0-only"
-repository = "https://github.com/tcjewell-tech/hireshoard"
+repository = "https://github.com/tcjewell-tech/hireshoarder"
 edition = "2024"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
