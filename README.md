@@ -17,6 +17,14 @@ npm install
 npm run tauri dev
 ```
 
+## Build an installer to share
+
+```
+npm run release
+```
+
+This leaves your user folder path out of the app and adds the license texts. The installer is written to `src-tauri/target/release/bundle/nsis/`.
+
 ## Check it
 
 ```
@@ -30,3 +38,7 @@ cargo test
 ```
 
 Project rules live in `CLAUDE.md`, the visual contract in `DESIGN.md`, decisions in `DECISIONS.md`, and what has actually been tested in `VERIFY.md`.
+
+## License
+
+Copyright (C) 2026 tcjewell-tech. HiResHoarder is free software under the [GNU Affero General Public License, version 3](LICENSE) only. It comes with no warranty. If you share a changed version, share its source code under the same license.

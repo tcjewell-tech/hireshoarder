@@ -284,10 +284,35 @@ Restyled the whole window (ADR-018). No new dependencies.
 - The save locks from the hardening work in the new layout: the source switch and "Scan page" are disabled during a save.
 - The production build, served to headless Edge with the CSP from `tauri.conf.json`, shows previews, the pencil line and the film strip. No CSP errors in the console.
 
+### [verified] release installer
+
+- `cargo test -- --ignored --nocapture`: exit 0, 2 passed on the merged code (Recycle Bin test, and the live Wikipedia scan: 91 image URLs found, images downloaded, converted and saved).
+- `npm run tauri build -- --bundles nsis`: exit 0, `HiResHoarder_0.1.0_x64-setup.exe` (3.34 MiB). The packaged exe matches the build except for the 3-byte bundle-type tag Tauri writes.
+- The exe unpacked from the installer was started on a hidden Windows desktop. The window title, page title and heading read "HiResHoarder", a screenshot shows the empty screen in the new look, and the console has no messages.
+- The owner looked at the app window and approved the look.
+- The installer itself was not run.
+
 ### [asserted]
 
-- The desktop window looks the same as headless Edge (WebView2 uses the same engine; the installed version is above the one ADR-018 needs).
+- The grid and list in the release build look the same as headless Edge (WebView2 uses the same engine; only the empty screen was captured there).
 - Previews of 480 pixels do not slow down large folders.
+
+## Installer for sharing (2026-12-22)
+
+`npm run release` builds the installer without personal paths and adds the license texts of the libraries. No new dependencies.
+
+### [verified]
+
+- `npm run release`: exit 0, 3.38 MiB installer. The exe of the normal build held the builder's user folder path 438 times. This one holds it 0 times (user name, PC name and path searched as 8-bit and 16-bit text, in the unpacked installer).
+- `LICENSE.txt` (AGPL-3.0, ADR-019) and `THIRD-PARTY-LICENSES.txt` are in the installer. The second one links to the source and lists 307 packages. Packages that ship no license text are listed with their license, authors and link.
+- The exe unpacked from the installer was started on a hidden Windows desktop: right title and heading, no console messages.
+- Lint, 39 frontend tests, `npm run bundle` (0 warnings), `cargo fmt --check`, clippy and 50 Rust tests (2 skipped by default) all pass.
+- Before the repo went public, every file version on the pushed branches, all commit messages, pull request texts and check logs were searched for keys, email addresses, user folder paths and the PC name: none found.
+
+### Open
+
+- The installer is not signed, so Windows warns people who download it.
+- The installer itself was not run.
 
 ## Never tested
 

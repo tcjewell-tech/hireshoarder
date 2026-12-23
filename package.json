@@ -2,6 +2,7 @@
   "name": "hireshoarder",
   "private": true,
   "version": "0.1.0",
+  "license": "AGPL-3.0-only",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -10,7 +11,8 @@
     "tauri": "tauri",
     "lint": "tsc --noEmit",
     "test": "vitest run",
-    "bundle": "node scripts/bundle-review.mjs"
+    "bundle": "node scripts/bundle-review.mjs",
+    "release": "node scripts/release.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",
