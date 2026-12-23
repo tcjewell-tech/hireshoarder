@@ -4,7 +4,7 @@ Short records of choices that would otherwise surprise a future reader. Newest a
 
 ## ADR-001: Tier 1 personal desktop app on Tauri v2
 
-**Decision:** HiResHoard is a Tier 1 personal desktop app built with Tauri v2: React + TypeScript frontend, Rust backend.
+**Decision:** HiResHoarder is a Tier 1 personal desktop app built with Tauri v2: React + TypeScript frontend, Rust backend.
 **Why:** It needs local filesystem access, image conversion and HTTP fetching, which belong in a native backend, with a small installer and a web-tech UI.
 **Consequence:** The stack is fixed. Changing it is a Stop & Ask Owner gate.
 
@@ -106,6 +106,13 @@ Short records of choices that would otherwise surprise a future reader. Newest a
 ## ADR-016: High-resolution URL upgrading and server-side fallback chains
 
 **Decision:** When scanning a web page, `scrape.rs` prefers explicit high-resolution attributes, compares `src` width parameters against `srcset`, expands `{width}` lazy templates, reads `<link rel="preload" as="image">`, and upgrades known resized CDN/CMS URLs (Shopify query params and legacy filename suffixes, WordPress, Wikimedia raster thumbs, Next.js `/_next/image`, Cloudflare `/cdn-cgi/image/`, Wix, Cloudinary, Squarespace, Twitter/X, and generic numeric resize query params) to their full-resolution originals. Each primary URL carries up to 6 fallback URLs (intermediate unwraps and unmodified HTML URLs) inside Rust's `ImageCache`, and `load_image` tries them in order before giving up.
-**Why:** Sites such as Shopify often emit `srcset` entries smaller than `src`, crop/resize parameters on every URL, and duplicate `og:image` (`http://`) against `og:image:secure_url` (`https://`). Server-side fallbacks let HiResHoard try the full original without failing scans when a site restricts unresized URLs or serves a soft-404 HTML page.
+**Why:** Sites such as Shopify often emit `srcset` entries smaller than `src`, crop/resize parameters on every URL, and duplicate `og:image` (`http://`) against `og:image:secure_url` (`https://`). Server-side fallbacks let HiResHoarder try the full original without failing scans when a site restricts unresized URLs or serves a soft-404 HTML page.
 **How:** Pure string/URL rules with zero new dependencies. Signed query URLs, non-numeric dimension values, non-image script endpoints, and Wikimedia non-raster thumbs (SVG/PDF/DJVU/video) are left untouched. All fallback fetches still run through `net::Http` with the scan's `allow_private` setting (ADR-009), and only candidates produced by the current scan are permitted. When a fallback succeeds, `ImageInfo.url` stays the primary scan key so UI preview maps and save lookups stay aligned while `file_stem` comes from the fallback URL.
 **Consequence:** Scans pull full uncropped originals automatically with no frontend UI changes. Page-wide deduplication collapses `http://` and `https://` copies into one `https://` entry. If an upgraded URL returns 404 or HTML, one extra HTTP request is spent falling back to the original page URL.
+
+## ADR-017: Dragon app icon, one master image for every size
+
+**Decision:** The app icon is a gold dragon curled around a photo on a blue tile. The master is `src-tauri/icons/app-icon.png` (1024 px); the four bundled icon files are generated from it.
+**Why:** It replaces the stock Tauri logo and shows the name: a dragon guarding a hoard of images. The blue is the app's accent family. It stays readable at 16 px, so no separate small drawing is needed.
+**How:** The art was made with an AI image tool, then cropped to a rounded tile with transparent corners. To regenerate: `npx tauri icon src-tauri/icons/app-icon.png -o <temp folder>`, then copy only `32x32.png`, `128x128.png`, `128x128@2x.png` and `icon.ico` into `src-tauri/icons/`. Without `-o` the command also writes macOS, iOS, Android and Store files this Windows-only app does not use.
+**Consequence:** The master is a picture, not vector art, so it cannot be enlarged past 1024 px without losing sharpness.

@@ -1,4 +1,4 @@
-# HiResHoard
+# HiResHoarder
 
 Tier 1 personal desktop image manager. This repo may go public: treat every commit as public.
 

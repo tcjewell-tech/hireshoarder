@@ -1,4 +1,4 @@
-# HiResHoard visual contract (Tier 1 utility)
+# HiResHoarder visual contract (Tier 1 utility)
 
 A quiet tool for sorting images. The images are the content; the interface stays out of the way.
 

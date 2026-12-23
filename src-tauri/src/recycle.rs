@@ -109,9 +109,9 @@ mod tests {
     #[test]
     fn refuses_a_relative_path_and_reports_a_missing_file() {
         assert!(recycle(Path::new("photo.webp")).is_err());
-        assert!(recycle(&std::env::temp_dir().join("hireshoard-no-such-file.webp")).is_err());
+        assert!(recycle(&std::env::temp_dir().join("hireshoarder-no-such-file.webp")).is_err());
         assert!(!has_recycle_bin(
-            &std::env::temp_dir().join("hireshoard-no-such-file.webp")
+            &std::env::temp_dir().join("hireshoarder-no-such-file.webp")
         ));
         assert!(has_recycle_bin(&std::env::temp_dir()));
     }

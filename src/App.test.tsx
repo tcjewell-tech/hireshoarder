@@ -82,7 +82,7 @@ beforeEach(() => {
 test("starts with no output folder and no images", () => {
   render(<App />);
 
-  expect(screen.getByRole("heading", { level: 1, name: "HiResHoard" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { level: 1, name: "HiResHoarder" })).toBeInTheDocument();
   expect(screen.getByText("No folder chosen yet.")).toBeInTheDocument();
   expect(screen.queryByRole("heading", { name: "Images" })).not.toBeInTheDocument();
 });
