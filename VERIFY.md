@@ -284,9 +284,17 @@ Restyled the whole window (ADR-018). No new dependencies.
 - The save locks from the hardening work in the new layout: the source switch and "Scan page" are disabled during a save.
 - The production build, served to headless Edge with the CSP from `tauri.conf.json`, shows previews, the pencil line and the film strip. No CSP errors in the console.
 
+### [verified] release installer
+
+- `cargo test -- --ignored --nocapture`: exit 0, 2 passed on the merged code (Recycle Bin test, and the live Wikipedia scan: 91 image URLs found, images downloaded, converted and saved).
+- `npm run tauri build -- --bundles nsis`: exit 0, `HiResHoarder_0.1.0_x64-setup.exe` (3.34 MiB). The packaged exe matches the build except for the 3-byte bundle-type tag Tauri writes.
+- The exe unpacked from the installer was started on a hidden Windows desktop. The window title, page title and heading read "HiResHoarder", a screenshot shows the empty screen in the new look, and the console has no messages.
+- The owner looked at the app window and approved the look.
+- The installer itself was not run.
+
 ### [asserted]
 
-- The desktop window looks the same as headless Edge (WebView2 uses the same engine; the installed version is above the one ADR-018 needs).
+- The grid and list in the release build look the same as headless Edge (WebView2 uses the same engine; only the empty screen was captured there).
 - Previews of 480 pixels do not slow down large folders.
 
 ## Never tested
