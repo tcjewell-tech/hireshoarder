@@ -39,6 +39,10 @@ cargo test
 
 Project rules live in `CLAUDE.md`, the visual contract in `DESIGN.md`, decisions in `DECISIONS.md`, and what has actually been tested in `VERIFY.md`.
 
+## Code signing policy
+
+Releases are not signed yet. The [code signing policy](CODE_SIGNING.md) lists the team roles, the privacy policy and how to uninstall.
+
 ## License
 
 Copyright (C) 2026 tcjewell-tech. HiResHoarder is free software under the [GNU Affero General Public License, version 3](LICENSE) only. It comes with no warranty. If you share a changed version, share its source code under the same license.
