@@ -17,6 +17,7 @@ Frontend, from the repo root:
 | Unit tests | `npm test` |
 | Build frontend | `npm run build` |
 | Review bundle | `npm run bundle` |
+| Installer for sharing | `npm run release` |
 
 Rust, from `src-tauri/` (run `npm run build` first: Tauri needs `dist/` to compile):
 

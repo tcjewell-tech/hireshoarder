@@ -125,3 +125,10 @@ Short records of choices that would otherwise surprise a future reader. Newest a
 **Why:** The old screen gave most of its first view to forms and boxed each image twice. Neutral grey keeps photo colours true. Saving fails without an output folder, so the two controls sit together.
 **How:** The grid is CSS only: tiles read their shape from a `data-shape` attribute through typed `attr()`, which keeps the "no inline styles" rule. That needs a Chromium 133 or newer WebView2, which Windows updates by itself. Fonts are Segoe UI Variable and Bahnschrift, both part of Windows, so there is no font file and no new dependency. Previews went from 320 to 480 pixels on the longest side (ADR-010, ADR-015), because tiles are now wider.
 **Consequence:** On an older WebView2 every tile falls back to a square. Previews use about twice the memory they did. The dragon icon (ADR-017) keeps its blue tile, although blue is no longer the accent colour.
+
+## ADR-019: The app is open source under AGPL-3.0-only
+
+**Decision:** Owner-approved on 2026-12-22: the repo is public and the whole app is licensed AGPL-3.0-only. There is no second license.
+**Why:** `zenavif` and `rav1d-safe`, which read AVIF images, are AGPL-3.0-only or paid commercial, so an app that is shared with them inside must offer its source under the AGPL. MIT for the app's own code was considered. It would be allowed, but the finished app would still be under the AGPL, so it would only confuse people.
+**How:** `npm run release` puts `LICENSE.txt` and `THIRD-PARTY-LICENSES.txt` (with the link to this repo) next to the app.
+**Consequence:** Every shared installer needs its matching source in this repo. A closed or MIT-only app would first need another AVIF library or a commercial key.
