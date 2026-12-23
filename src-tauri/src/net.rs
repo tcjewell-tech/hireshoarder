@@ -86,7 +86,7 @@ impl Http {
     pub fn new() -> reqwest::Result<Self> {
         let base = || {
             reqwest::Client::builder()
-                .user_agent(concat!("HiResHoard/", env!("CARGO_PKG_VERSION")))
+                .user_agent(concat!("HiResHoarder/", env!("CARGO_PKG_VERSION")))
                 .connect_timeout(Duration::from_secs(15))
                 .read_timeout(Duration::from_secs(30))
                 // A proxy would do the DNS lookup instead of the resolver above, so proxies are not used.
@@ -118,6 +118,33 @@ impl Http {
         max_bytes: usize,
         allow_private: bool,
     ) -> Result<Fetched, String> {
+        self.fetch_with_limit(url, |_| max_bytes, allow_private)
+            .await
+    }
+
+    /// Downloads a user-entered page or direct image URL: uses `MAX_IMAGE_BYTES` when the server
+    /// reports an `image/*` content type and `MAX_PAGE_BYTES` otherwise.
+    pub async fn fetch_page(&self, url: Url, allow_private: bool) -> Result<Fetched, String> {
+        self.fetch_with_limit(
+            url,
+            |content_type| {
+                if content_type.is_some_and(|kind| kind.starts_with("image/")) {
+                    MAX_IMAGE_BYTES
+                } else {
+                    MAX_PAGE_BYTES
+                }
+            },
+            allow_private,
+        )
+        .await
+    }
+
+    async fn fetch_with_limit(
+        &self,
+        url: Url,
+        limit_for_type: impl FnOnce(Option<&str>) -> usize,
+        allow_private: bool,
+    ) -> Result<Fetched, String> {
         // Reject obvious local literals immediately without a network call; hostnames that
         // resolve to local addresses are enforced (with no redundant DNS lookup) by
         // `PublicOnlyResolver` below.
@@ -131,12 +158,6 @@ impl Http {
         } else {
             &self.public_only
         };
-        let too_large = || {
-            format!(
-                "Larger than the {} MB limit: {url}",
-                max_bytes / (1024 * 1024)
-            )
-        };
         let mut response = client
             .get(url.clone())
             .send()
@@ -149,6 +170,18 @@ impl Http {
                     format!("Could not load {url}: {}", describe(&err))
                 }
             })?;
+        let content_type = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_ascii_lowercase);
+        let max_bytes = limit_for_type(content_type.as_deref());
+        let too_large = || {
+            format!(
+                "Larger than the {} MB limit: {url}",
+                max_bytes / (1024 * 1024)
+            )
+        };
         let declared_len = response.content_length();
         if declared_len.is_some_and(|len| len > max_bytes as u64) {
             return Err(too_large());
@@ -157,11 +190,6 @@ impl Http {
         let from_local_network = response
             .remote_addr()
             .is_some_and(|addr| is_private_ip(addr.ip()));
-        let content_type = response
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_ascii_lowercase);
 
         // The declared length can be missing or wrong, so the cap is enforced while reading.
         let initial_cap = declared_len.map_or(0, |len| (len as usize).min(MAX_PREALLOC_BYTES));
@@ -242,9 +270,20 @@ pub fn is_local_literal(url: &Url) -> bool {
     }
 }
 
-/// True when the host is, or resolves to, this PC or the local network.
-/// Used to decide which client a request gets. A failed lookup answers "no", which is the
-/// strict choice: the request then goes through the public-only client.
+fn all_private_addrs(addrs: impl IntoIterator<Item = SocketAddr>) -> bool {
+    let mut saw_any = false;
+    for addr in addrs {
+        saw_any = true;
+        if !is_private_ip(addr.ip()) {
+            return false;
+        }
+    }
+    saw_any
+}
+
+/// True when the host is, or resolves solely to, this PC or the local network.
+/// Used to decide which client a request gets. A failed lookup or mixed public+private DNS answer
+/// returns "no", which is the strict choice: the request then goes through the public-only client.
 pub async fn is_private(url: &Url) -> bool {
     if is_local_literal(url) {
         return true;
@@ -257,7 +296,7 @@ pub async fn is_private(url: &Url) -> bool {
     tauri::async_runtime::spawn_blocking(move || {
         (host.as_str(), port)
             .to_socket_addrs()
-            .map(|mut addrs| addrs.any(|addr| is_private_ip(addr.ip())))
+            .map(all_private_addrs)
             .unwrap_or(false)
     })
     .await
@@ -390,5 +429,79 @@ mod tests {
             http.fetch(local, MAX_IMAGE_BYTES, false).await
         });
         assert!(blocked.is_err_and(|err| err.starts_with("Blocked:")));
+    }
+
+    #[test]
+    fn all_private_addrs_requires_non_empty_and_all_private() {
+        let local = SocketAddr::from(([127, 0, 0, 1], 80));
+        let lan = SocketAddr::from(([192, 168, 1, 10], 80));
+        let public = SocketAddr::from(([8, 8, 8, 8], 80));
+
+        assert!(!all_private_addrs([]));
+        assert!(all_private_addrs([local]));
+        assert!(all_private_addrs([local, lan]));
+        // Mixed public + private DNS answers must stay on the public-only client.
+        assert!(!all_private_addrs([public, local]));
+        assert!(!all_private_addrs([public]));
+    }
+
+    #[test]
+    fn fetch_page_raises_limit_for_images_and_keeps_page_cap_for_html() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for stream in listener.incoming().take(2) {
+                let mut stream = stream.unwrap();
+                let mut buf = [0u8; 2048];
+                let n = stream.read(&mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .unwrap_or("/");
+                let resp = match path {
+                    "/big.html" => format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        MAX_PAGE_BYTES + 1
+                    ),
+                    "/big.png" => format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        MAX_IMAGE_BYTES + 1
+                    ),
+                    _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .into(),
+                };
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let http = Http::new().unwrap();
+        let (html_err, img_err) = tauri::async_runtime::block_on(async {
+            let html = http
+                .fetch_page(
+                    parse_http_url(&format!("http://{addr}/big.html")).unwrap(),
+                    true,
+                )
+                .await
+                .err()
+                .unwrap();
+            let img = http
+                .fetch_page(
+                    parse_http_url(&format!("http://{addr}/big.png")).unwrap(),
+                    true,
+                )
+                .await
+                .err()
+                .unwrap();
+            (html, img)
+        });
+        server.join().unwrap();
+
+        assert!(html_err.contains("10 MB limit"), "{html_err}");
+        assert!(img_err.contains("100 MB limit"), "{img_err}");
     }
 }

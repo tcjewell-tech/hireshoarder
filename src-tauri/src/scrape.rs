@@ -33,10 +33,13 @@ const HIRES_IMG_ATTRS: [&str; 13] = [
 /// `src` is often a tiny placeholder on lazy-loading pages; these hold the real image.
 const LAZY_IMG_ATTRS: [&str; 2] = ["data-src", "data-lazy-src"];
 const SRCSET_ATTRS: [&str; 2] = ["srcset", "data-srcset"];
-/// A candidate with no descriptor counts as 1x.
+/// A candidate with no explicit descriptor yields to any explicit width/density descriptor.
+const NO_DESCRIPTOR: f64 = 1.0;
 const ONE_X: f64 = 1000.0;
 const MAX_FALLBACKS: usize = 6;
 const MAX_UPGRADE_PASSES: usize = 3;
+/// Upper bound on numeric pixel dimensions in query parameters so timestamps/hashes aren't stripped.
+const MAX_DIMENSION_PX: f64 = 20_000.0;
 
 const CLOUDINARY_TRANSFORM_PREFIXES: [&str; 9] =
     ["w_", "h_", "c_", "q_", "f_", "dpr_", "g_", "ar_", "fl_"];
@@ -50,6 +53,8 @@ const SHOPIFY_CROP_SUFFIXES: [&str; 5] = [
 const SHOPIFY_NAMED_SIZES: [&str; 9] = [
     "_pico", "_icon", "_thumb", "_small", "_compact", "_medium", "_large", "_grande", "_master",
 ];
+/// Named Shopify size suffixes that also appear as real merchant variant names (e.g. `shirt_small.jpg`).
+const SHOPIFY_AMBIGUOUS_NAMED_SIZES: [&str; 4] = ["_small", "_compact", "_medium", "_large"];
 const SIGNED_QUERY_KEYS: [&str; 19] = [
     "sig",
     "signature",
@@ -97,7 +102,7 @@ pub struct ImageCandidate {
 /// "800w" -> (800.0, Some(800)), "2x" -> (2000.0, None).
 /// Widths and densities share one scale so they can be compared.
 fn parse_descriptor(token: &str) -> Option<(f64, Option<u32>)> {
-    if let Some(n) = token.strip_suffix('w') {
+    if let Some(n) = token.strip_suffix(['w', 'W']) {
         let weight = n
             .parse::<f64>()
             .ok()
@@ -105,7 +110,7 @@ fn parse_descriptor(token: &str) -> Option<(f64, Option<u32>)> {
         let width_px = n.parse::<u32>().ok().filter(|&w| w > 0);
         Some((weight, width_px))
     } else {
-        let n = token.strip_suffix('x')?;
+        let n = token.strip_suffix(['x', 'X'])?;
         let weight = n
             .parse::<f64>()
             .ok()
@@ -127,7 +132,7 @@ fn srcset_entries(srcset: &str) -> Vec<(&str, f64, Option<u32>)> {
         if url.is_empty() {
             continue;
         }
-        let mut weight = ONE_X;
+        let mut weight = NO_DESCRIPTOR;
         let mut width_px = None;
         if let Some(next) = tokens.peek() {
             let (descriptor, rest) = match next.split_once(',') {
@@ -248,7 +253,8 @@ fn replace_ascii_ignore_case(input: &str, needle: &str, replacement: &str) -> St
 fn is_shopify_str(s: &str) -> bool {
     contains_ascii_ignore_case(s, "/cdn/shop/")
         || contains_ascii_ignore_case(s, "/s/files/")
-        || contains_ascii_ignore_case(s, "shopify.com")
+        || contains_ascii_ignore_case(s, "cdn.shopify.com/")
+        || contains_ascii_ignore_case(s, ".shopify.com/")
 }
 
 fn is_shopify_url(url: &Url) -> bool {
@@ -323,6 +329,14 @@ fn is_dims_pair(s: &str, sep: char, range: RangeInclusive<usize>) -> bool {
         .is_some_and(|(a, b)| all_digits_in_len(a, range.clone()) && all_digits_in_len(b, range))
 }
 
+/// Dimensions typical of resized thumbnails (`>= 100` on at least one side), avoiding 2-digit print
+/// sizes such as `18x24` or `24x36` in filenames.
+fn is_thumbnail_dims_pair(s: &str, sep: char) -> bool {
+    s.split_once(sep).is_some_and(|(a, b)| {
+        all_digits_in_len(a, 2..=5) && all_digits_in_len(b, 2..=5) && (a.len() >= 3 || b.len() >= 3)
+    })
+}
+
 fn is_positive_number(raw: &str) -> bool {
     if raw.is_empty() {
         return false;
@@ -343,7 +357,7 @@ fn is_positive_number(raw: &str) -> bool {
 
 fn is_positive_dimension(raw: &str) -> bool {
     let trimmed = strip_suffix_ignore_case(raw, "px").unwrap_or(raw);
-    is_positive_number(trimmed)
+    is_positive_number(trimmed) && trimmed.parse::<f64>().is_ok_and(|v| v <= MAX_DIMENSION_PX)
 }
 
 fn url_width_param(url: &Url) -> Option<u32> {
@@ -366,46 +380,77 @@ fn split_path_stem_ext(path: &str) -> Option<(&str, &str, &str)> {
     Some((dir, stem, ext))
 }
 
+fn is_cloudinary_dim_value(value: &str) -> bool {
+    value.eq_ignore_ascii_case("auto")
+        || value
+            .strip_prefix("auto:")
+            .is_some_and(|rest| !rest.is_empty())
+        || is_positive_number(value)
+}
+
 fn is_cloudinary_resize_segment(segment: &str) -> bool {
     !segment.is_empty()
         && segment.split(',').all(|token| {
-            !token.is_empty()
-                && CLOUDINARY_TRANSFORM_PREFIXES
-                    .iter()
-                    .any(|prefix| token.starts_with(prefix))
+            let Some(prefix) = CLOUDINARY_TRANSFORM_PREFIXES
+                .iter()
+                .find(|prefix| token.starts_with(**prefix))
+            else {
+                return false;
+            };
+            let value = &token[prefix.len()..];
+            if value.is_empty() {
+                return false;
+            }
+            match *prefix {
+                "w_" | "h_" | "dpr_" => is_cloudinary_dim_value(value),
+                _ => true,
+            }
         })
 }
 
-fn strip_shopify_size_suffix(stem: &str) -> Option<&str> {
+fn strip_shopify_size_suffix(stem: &str) -> Option<(&str, bool)> {
     let mut s = stem;
+    let mut had_crop_or_dpr = false;
     if let Some(head) =
         strip_suffix_ignore_case(s, "@2x").or_else(|| strip_suffix_ignore_case(s, "@3x"))
     {
         s = head;
+        had_crop_or_dpr = true;
     }
     for crop in SHOPIFY_CROP_SUFFIXES {
         if let Some(head) = strip_suffix_ignore_case(s, crop) {
             s = head;
+            had_crop_or_dpr = true;
             break;
         }
     }
     for named in SHOPIFY_NAMED_SIZES {
         if let Some(head) = strip_suffix_ignore_case(s, named) {
-            return (!head.is_empty()).then_some(head);
+            let ambiguous = !had_crop_or_dpr && SHOPIFY_AMBIGUOUS_NAMED_SIZES.contains(&named);
+            return (!head.is_empty()).then_some((head, ambiguous));
         }
     }
     let (prefix, tail) = s.rsplit_once('_')?;
     if prefix.is_empty() {
         return None;
     }
-    let is_numeric_size = is_dims_pair(tail, 'x', 2..=5)
+    let is_numeric_size = is_thumbnail_dims_pair(tail, 'x')
         || tail
             .strip_suffix('x')
-            .is_some_and(|n| all_digits_in_len(n, 2..=5))
+            .is_some_and(|n| all_digits_in_len(n, 3..=5))
         || tail
             .strip_prefix('x')
-            .is_some_and(|n| all_digits_in_len(n, 2..=5));
-    is_numeric_size.then_some(prefix)
+            .is_some_and(|n| all_digits_in_len(n, 3..=5));
+    is_numeric_size.then_some((prefix, false))
+}
+
+fn is_signed_query_param(key: &str, value: &str) -> bool {
+    let key_lower = key.to_ascii_lowercase();
+    if SIGNED_QUERY_KEYS.contains(&key_lower.as_str()) {
+        return true;
+    }
+    // Imgix signs URLs with `?s=<32-char hex MD5>`.
+    key_lower == "s" && value.len() >= 16 && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn is_dimension_param(key: &str, value: &str) -> bool {
@@ -420,7 +465,8 @@ fn is_dimension_param(key: &str, value: &str) -> bool {
         return strip_suffix_ignore_case(value, "w").is_some_and(|n| {
             !n.is_empty()
                 && n.bytes().all(|b| b.is_ascii_digit())
-                && n.parse::<u32>().is_ok_and(|x| x > 0)
+                && n.parse::<u32>()
+                    .is_ok_and(|x| x > 0 && (x as f64) <= MAX_DIMENSION_PX)
         });
     }
     false
@@ -449,7 +495,8 @@ fn is_companion_transform_param(key: &str, value: &str) -> bool {
     }
 }
 
-fn upgrade_once(url: &Url) -> Option<Url> {
+/// Returns `(upgraded_url, is_ambiguous_suffix)` if a rule applies.
+fn upgrade_once(url: &Url) -> Option<(Url, bool)> {
     let host = url.host_str().unwrap_or("");
     let path = url.path();
 
@@ -458,7 +505,9 @@ fn upgrade_once(url: &Url) -> Option<Url> {
         let inner = url
             .query_pairs()
             .find_map(|(k, v)| (k == "url").then(|| v.into_owned()))?;
-        return resolve(url, &inner).filter(|u| u != url);
+        return resolve(url, &inner)
+            .filter(|u| u != url)
+            .map(|u| (u, false));
     }
 
     // 2. Cloudflare Image Resizing (/cdn-cgi/image/<options>/<source>).
@@ -470,13 +519,19 @@ fn upgrade_once(url: &Url) -> Option<Url> {
         let mut raw = if source.starts_with("http://") || source.starts_with("https://") {
             source.to_string()
         } else {
-            format!("/{source}")
+            // Strip leading slashes so `/cdn-cgi/image/w=600//assets/a.jpg` stays on the same host
+            // instead of becoming a protocol-relative URL `//assets/a.jpg`.
+            let rel = source.trim_start_matches('/');
+            if rel.is_empty() {
+                return None;
+            }
+            format!("/{rel}")
         };
         if let Some(query) = url.query() {
             raw.push('?');
             raw.push_str(query);
         }
-        return resolve(url, &raw).filter(|u| u != url);
+        return resolve(url, &raw).filter(|u| u != url).map(|u| (u, false));
     }
 
     // 3. Wikimedia /thumb/ URLs (raster formats only; skips SVG/PDF/DJVU/video posters).
@@ -489,7 +544,7 @@ fn upgrade_once(url: &Url) -> Option<Url> {
             upgraded.set_path(&format!("{prefix}/{orig_rel}"));
             upgraded.set_query(None);
             if has_image_extension(&upgraded) && upgraded != *url {
-                return Some(upgraded);
+                return Some((upgraded, false));
             }
         }
         return None;
@@ -503,7 +558,7 @@ fn upgrade_once(url: &Url) -> Option<Url> {
             upgraded.set_path(prefix);
             upgraded.set_query(None);
             if has_image_extension(&upgraded) && upgraded != *url {
-                return Some(upgraded);
+                return Some((upgraded, false));
             }
         }
         return None;
@@ -534,7 +589,7 @@ fn upgrade_once(url: &Url) -> Option<Url> {
             let mut upgraded = url.clone();
             upgraded.set_path(&format!("{prefix}/image/upload/{remaining}"));
             if upgraded != *url {
-                return Some(upgraded);
+                return Some((upgraded, false));
             }
         }
         return None;
@@ -548,14 +603,16 @@ fn upgrade_once(url: &Url) -> Option<Url> {
             .filter(|prefix| !prefix.is_empty())
             .or_else(|| {
                 stem.rsplit_once('-')
-                    .filter(|(prefix, dims)| !prefix.is_empty() && is_dims_pair(dims, 'x', 2..=5))
+                    .filter(|(prefix, dims)| {
+                        !prefix.is_empty() && is_thumbnail_dims_pair(dims, 'x')
+                    })
                     .map(|(prefix, _)| prefix)
             });
         if let Some(new_stem) = stripped {
             let mut upgraded = url.clone();
             upgraded.set_path(&format!("{dir}/{new_stem}.{ext}"));
             if upgraded != *url {
-                return Some(upgraded);
+                return Some((upgraded, false));
             }
         }
     }
@@ -563,12 +620,12 @@ fn upgrade_once(url: &Url) -> Option<Url> {
     // 7. Shopify legacy filename size suffix (preserves query for a subsequent pass).
     if is_shopify_url(url)
         && let Some((dir, stem, ext)) = split_path_stem_ext(path)
-        && let Some(new_stem) = strip_shopify_size_suffix(stem)
+        && let Some((new_stem, ambiguous)) = strip_shopify_size_suffix(stem)
     {
         let mut upgraded = url.clone();
         upgraded.set_path(&format!("{dir}/{new_stem}.{ext}"));
         if upgraded != *url {
-            return Some(upgraded);
+            return Some((upgraded, ambiguous));
         }
     }
 
@@ -595,7 +652,7 @@ fn upgrade_once(url: &Url) -> Option<Url> {
             let mut upgraded = url.clone();
             upgraded.query_pairs_mut().clear().extend_pairs(&updated);
             if upgraded != *url {
-                return Some(upgraded);
+                return Some((upgraded, false));
             }
         }
     }
@@ -606,10 +663,7 @@ fn upgrade_once(url: &Url) -> Option<Url> {
             .query_pairs()
             .map(|(k, v)| (k.into_owned(), v.into_owned()))
             .collect();
-        if pairs
-            .iter()
-            .any(|(k, _)| SIGNED_QUERY_KEYS.contains(&k.to_ascii_lowercase().as_str()))
-        {
+        if pairs.iter().any(|(k, v)| is_signed_query_param(k, v)) {
             return None;
         }
         if !pairs.iter().any(|(k, v)| is_dimension_param(k, v)) {
@@ -630,47 +684,69 @@ fn upgrade_once(url: &Url) -> Option<Url> {
             upgraded.query_pairs_mut().clear().extend_pairs(&kept);
         }
         if upgraded != *url {
-            return Some(upgraded);
+            return Some((upgraded, false));
         }
     }
 
     None
 }
 
-/// Returns a list ordered from most-upgraded URL down to the unmodified `url`.
-fn upgrade_chain(url: &Url) -> Vec<Url> {
+/// Returns `(chain, is_ambiguous_suffix)` ordered from most-upgraded URL down to unmodified `url`.
+fn upgrade_chain(url: &Url) -> (Vec<Url>, bool) {
     let mut chain = vec![url.clone()];
+    let mut ambiguous = false;
     for _ in 0..MAX_UPGRADE_PASSES {
         let current = chain.last().expect("chain is non-empty");
-        let Some(next) = upgrade_once(current) else {
+        let Some((next, step_ambiguous)) = upgrade_once(current) else {
             break;
         };
         if chain.contains(&next) {
             break;
         }
+        ambiguous |= step_ambiguous;
         chain.push(next);
     }
     chain.reverse();
-    chain
+    (chain, ambiguous)
 }
 
 /// Returns the full-resolution upgraded form of `url`, or `None` if no rule applies.
 pub fn upgrade_image_url(url: &Url) -> Option<Url> {
-    let chain = upgrade_chain(url);
+    let (chain, _) = upgrade_chain(url);
     (chain.len() > 1).then(|| chain[0].clone())
+}
+
+/// Candidate annotated with whether its primary URL relied on an ambiguous filename suffix strip
+/// (such as `_small`/`_large`), plus the non-speculative fallback URL to revert to on collision.
+struct BuiltCandidate {
+    candidate: ImageCandidate,
+    ambiguous_unstripped: Option<ImageCandidate>,
 }
 
 /// Builds a candidate with any applicable high-res upgrades for a single resolved image URL.
 pub fn candidate_for_url(url: Url) -> ImageCandidate {
-    build_candidate(&[url]).expect("single URL always yields a candidate")
+    build_candidate(&[url])
+        .expect("single URL always yields a candidate")
+        .candidate
 }
 
-fn build_candidate(raw_urls: &[Url]) -> Option<ImageCandidate> {
+fn build_candidate(raw_urls: &[Url]) -> Option<BuiltCandidate> {
     let mut seen = HashSet::new();
     let mut ordered = Vec::new();
-    for raw in raw_urls {
-        for candidate in upgrade_chain(raw) {
+    let mut primary_ambiguous = false;
+    let mut unstripped_seen = HashSet::new();
+    let mut unstripped_ordered = Vec::new();
+
+    for (idx, raw) in raw_urls.iter().enumerate() {
+        let (chain, ambiguous) = upgrade_chain(raw);
+        if idx == 0 {
+            primary_ambiguous = ambiguous;
+        }
+        for (pos, candidate) in chain.into_iter().enumerate() {
             let s: String = candidate.into();
+            if !(ambiguous && pos == 0) && unstripped_seen.insert(s.clone()) {
+                unstripped_ordered.push(s.clone());
+            }
             if seen.insert(s.clone()) {
                 ordered.push(s);
             }
@@ -679,7 +755,19 @@ fn build_candidate(raw_urls: &[Url]) -> Option<ImageCandidate> {
     let mut iter = ordered.into_iter();
     let url = iter.next()?;
     let fallbacks = iter.take(MAX_FALLBACKS).collect();
-    Some(ImageCandidate { url, fallbacks })
+    let ambiguous_unstripped = if primary_ambiguous {
+        let mut u_iter = unstripped_ordered.into_iter();
+        u_iter.next().map(|u_url| ImageCandidate {
+            url: u_url,
+            fallbacks: u_iter.take(MAX_FALLBACKS).collect(),
+        })
+    } else {
+        None
+    };
+    Some(BuiltCandidate {
+        candidate: ImageCandidate { url, fallbacks },
+        ambiguous_unstripped,
+    })
 }
 
 fn dedup_key(url: &str) -> &str {
@@ -695,32 +783,100 @@ fn push_unique_fallback(fallbacks: &mut Vec<String>, primary: &str, candidate: S
     fallbacks.push(candidate);
 }
 
-fn push_candidate(
-    candidates: &mut Vec<ImageCandidate>,
-    index_by_key: &mut HashMap<String, usize>,
-    incoming: ImageCandidate,
-) {
-    let key = dedup_key(&incoming.url);
-    if let Some(&idx) = index_by_key.get(key) {
-        let existing = &mut candidates[idx];
-        if existing.url.starts_with("http://") && incoming.url.starts_with("https://") {
-            let old_primary = std::mem::replace(&mut existing.url, incoming.url);
-            let old_fallbacks = std::mem::take(&mut existing.fallbacks);
-            let primary = existing.url.clone();
-            push_unique_fallback(&mut existing.fallbacks, &primary, old_primary);
-            for fb in incoming.fallbacks.into_iter().chain(old_fallbacks) {
-                push_unique_fallback(&mut existing.fallbacks, &primary, fb);
-            }
-        } else {
-            let primary = existing.url.clone();
-            for fb in std::iter::once(incoming.url).chain(incoming.fallbacks) {
-                push_unique_fallback(&mut existing.fallbacks, &primary, fb);
-            }
+fn merge_into(existing: &mut ImageCandidate, incoming: ImageCandidate) {
+    if existing.url.starts_with("http://") && incoming.url.starts_with("https://") {
+        let old_primary = std::mem::replace(&mut existing.url, incoming.url);
+        let old_fallbacks = std::mem::take(&mut existing.fallbacks);
+        let primary = existing.url.clone();
+        push_unique_fallback(&mut existing.fallbacks, &primary, old_primary);
+        for fb in incoming.fallbacks.into_iter().chain(old_fallbacks) {
+            push_unique_fallback(&mut existing.fallbacks, &primary, fb);
         }
+    } else {
+        let primary = existing.url.clone();
+        for fb in std::iter::once(incoming.url).chain(incoming.fallbacks) {
+            push_unique_fallback(&mut existing.fallbacks, &primary, fb);
+        }
+    }
+}
+
+fn insert_plain(
+    candidates: &mut Vec<BuiltCandidate>,
+    index_by_key: &mut HashMap<String, usize>,
+    entry: BuiltCandidate,
+) {
+    let key = dedup_key(&entry.candidate.url);
+    if let Some(&idx) = index_by_key.get(key) {
+        merge_into(&mut candidates[idx].candidate, entry.candidate);
         return;
     }
     let idx = candidates.len();
     index_by_key.insert(key.to_string(), idx);
+    candidates.push(entry);
+}
+
+fn push_candidate(
+    candidates: &mut Vec<BuiltCandidate>,
+    index_by_key: &mut HashMap<String, usize>,
+    reverted_keys: &mut HashSet<String>,
+    incoming: BuiltCandidate,
+) {
+    let key = dedup_key(&incoming.candidate.url).to_string();
+    if reverted_keys.contains(&key)
+        && let Some(reverted) = incoming.ambiguous_unstripped
+    {
+        insert_plain(
+            candidates,
+            index_by_key,
+            BuiltCandidate {
+                candidate: reverted,
+                ambiguous_unstripped: None,
+            },
+        );
+        return;
+    }
+    if let Some(&idx) = index_by_key.get(&key) {
+        // Two distinct product images (e.g. `shirt_small.jpg` and `shirt_large.jpg`, or
+        // `shirt.jpg` and `shirt_large.jpg`) must not collapse into one candidate when they only
+        // collided via an ambiguous named-size suffix strip.
+        let existing_unstripped_key = candidates[idx]
+            .ambiguous_unstripped
+            .as_ref()
+            .map(|c| dedup_key(&c.url).to_string());
+        let incoming_unstripped_key = incoming
+            .ambiguous_unstripped
+            .as_ref()
+            .map(|c| dedup_key(&c.url).to_string());
+        let distinct_ambiguous = match (&existing_unstripped_key, &incoming_unstripped_key) {
+            (Some(a), Some(b)) => a != b,
+            (Some(_), None) | (None, Some(_)) => true,
+            (None, None) => false,
+        };
+        if distinct_ambiguous {
+            reverted_keys.insert(key.clone());
+            // If the existing slot itself was speculatively stripped, revert it in place to its
+            // unstripped URL so both variants survive independently.
+            if let Some(reverted) = candidates[idx].ambiguous_unstripped.take() {
+                index_by_key.remove(&key);
+                let new_key = dedup_key(&reverted.url).to_string();
+                candidates[idx].candidate = reverted;
+                index_by_key.insert(new_key, idx);
+            }
+            let next_entry = match incoming.ambiguous_unstripped {
+                Some(reverted) => BuiltCandidate {
+                    candidate: reverted,
+                    ambiguous_unstripped: None,
+                },
+                None => incoming,
+            };
+            insert_plain(candidates, index_by_key, next_entry);
+            return;
+        }
+        merge_into(&mut candidates[idx].candidate, incoming.candidate);
+        return;
+    }
+    let idx = candidates.len();
+    index_by_key.insert(key, idx);
     candidates.push(incoming);
 }
 
@@ -729,6 +885,7 @@ fn push_candidate(
 pub fn extract_image_candidates(html: &str, base: &Url) -> Vec<ImageCandidate> {
     let document = Html::parse_document(html);
     let mut index_by_key = HashMap::new();
+    let mut reverted_keys = HashSet::new();
     let mut candidates = Vec::new();
 
     for element in document.select(&IMAGE_SELECTOR) {
@@ -774,7 +931,12 @@ pub fn extract_image_candidates(html: &str, base: &Url) -> Vec<ImageCandidate> {
                 }
 
                 if let Some(candidate) = build_candidate(&raw_urls) {
-                    push_candidate(&mut candidates, &mut index_by_key, candidate);
+                    push_candidate(
+                        &mut candidates,
+                        &mut index_by_key,
+                        &mut reverted_keys,
+                        candidate,
+                    );
                 }
             }
             "source" => {
@@ -782,7 +944,12 @@ pub fn extract_image_candidates(html: &str, base: &Url) -> Vec<ImageCandidate> {
                 if let Some((srcset_url, _)) = best_srcset_from_attrs(element, base, &SRCSET_ATTRS)
                     && let Some(candidate) = build_candidate(&[srcset_url])
                 {
-                    push_candidate(&mut candidates, &mut index_by_key, candidate);
+                    push_candidate(
+                        &mut candidates,
+                        &mut index_by_key,
+                        &mut reverted_keys,
+                        candidate,
+                    );
                 }
             }
             // A link straight to an image file is usually the full-size version.
@@ -791,8 +958,14 @@ pub fn extract_image_candidates(html: &str, base: &Url) -> Vec<ImageCandidate> {
                     .attr("href")
                     .and_then(|raw| resolve(base, raw))
                     .filter(has_image_extension)
+                    && let Some(candidate) = build_candidate(&[url])
                 {
-                    push_candidate(&mut candidates, &mut index_by_key, candidate_for_url(url));
+                    push_candidate(
+                        &mut candidates,
+                        &mut index_by_key,
+                        &mut reverted_keys,
+                        candidate,
+                    );
                 }
             }
             "meta" => {
@@ -807,8 +980,14 @@ pub fn extract_image_candidates(html: &str, base: &Url) -> Vec<ImageCandidate> {
                             | "twitter:image:src"
                     )
                 ) && let Some(url) = el.attr("content").and_then(|raw| resolve(base, raw))
+                    && let Some(candidate) = build_candidate(&[url])
                 {
-                    push_candidate(&mut candidates, &mut index_by_key, candidate_for_url(url));
+                    push_candidate(
+                        &mut candidates,
+                        &mut index_by_key,
+                        &mut reverted_keys,
+                        candidate,
+                    );
                 }
             }
             "link" => {
@@ -830,7 +1009,12 @@ pub fn extract_image_candidates(html: &str, base: &Url) -> Vec<ImageCandidate> {
                         raw_urls.push(href);
                     }
                     if let Some(candidate) = build_candidate(&raw_urls) {
-                        push_candidate(&mut candidates, &mut index_by_key, candidate);
+                        push_candidate(
+                            &mut candidates,
+                            &mut index_by_key,
+                            &mut reverted_keys,
+                            candidate,
+                        );
                     }
                 }
             }
@@ -838,6 +1022,9 @@ pub fn extract_image_candidates(html: &str, base: &Url) -> Vec<ImageCandidate> {
         }
     }
     candidates
+        .into_iter()
+        .map(|entry| entry.candidate)
+        .collect()
 }
 
 /// Collects the primary absolute http(s) image URLs from `html`, in document order, without duplicates.
@@ -1271,5 +1458,81 @@ mod tests {
         );
         assert_eq!(upgrade("https://example.com/image.php?id=1&w=800"), None);
         assert_eq!(upgrade("https://example.com/photo.jpg?size=orig"), None);
+
+        // Edge cases: Cloudflare double slash, Cloudinary non-numeric folder, Imgix hex signature,
+        // numeric timestamps in `h=`, and 2-digit print sizes in WordPress/Shopify filenames.
+        assert_eq!(
+            upgrade("https://example.com/cdn-cgi/image/width=600//assets/pic.jpg").as_deref(),
+            Some("https://example.com/assets/pic.jpg")
+        );
+        assert_eq!(
+            upgrade("https://res.cloudinary.com/demo/image/upload/w_photos/cat.jpg"),
+            None
+        );
+        assert_eq!(
+            upgrade("https://res.cloudinary.com/demo/image/upload/w_600/w_photos/cat.jpg")
+                .as_deref(),
+            Some("https://res.cloudinary.com/demo/image/upload/w_photos/cat.jpg")
+        );
+        assert_eq!(
+            upgrade("https://foo.imgix.net/photo.jpg?w=800&s=0123456789abcdef0123456789abcdef"),
+            None
+        );
+        assert_eq!(
+            upgrade("https://cdn.example.com/photo.jpg?h=1700000001"),
+            None
+        );
+        assert_eq!(
+            upgrade("https://example.com/wp-content/uploads/2026/01/poster-18x24.jpg"),
+            None
+        );
+        assert_eq!(
+            upgrade("https://example.com/wp-content/uploads/2026/01/photo-150x150.jpg").as_deref(),
+            Some("https://example.com/wp-content/uploads/2026/01/photo.jpg")
+        );
+    }
+
+    #[test]
+    fn colliding_shopify_named_variants_stay_distinct_and_descriptors_handle_placeholders() {
+        // Distinct merchant variants (`shirt_small`, `shirt_medium`, `shirt_large`) must not
+        // collapse onto one candidate and lose photos.
+        let variants = extract_candidates(
+            r#"<img src="https://shop.example.com/cdn/shop/files/shirt_small.jpg?v=1">
+               <img src="https://shop.example.com/cdn/shop/files/shirt_medium.jpg?v=1">
+               <img src="https://shop.example.com/cdn/shop/files/shirt_large.jpg?v=1">"#,
+        );
+        assert_eq!(
+            variants.iter().map(|c| c.url.as_str()).collect::<Vec<_>>(),
+            [
+                "https://shop.example.com/cdn/shop/files/shirt_small.jpg?v=1",
+                "https://shop.example.com/cdn/shop/files/shirt_medium.jpg?v=1",
+                "https://shop.example.com/cdn/shop/files/shirt_large.jpg?v=1",
+            ]
+        );
+
+        // An un-suffixed original alongside a `_large` variant keeps both distinct too.
+        let with_base = extract_candidates(
+            r#"<img src="https://shop.example.com/cdn/shop/files/shirt.jpg?v=1">
+               <img src="https://shop.example.com/cdn/shop/files/shirt_large.jpg?v=1">"#,
+        );
+        assert_eq!(
+            with_base.iter().map(|c| c.url.as_str()).collect::<Vec<_>>(),
+            [
+                "https://shop.example.com/cdn/shop/files/shirt.jpg?v=1",
+                "https://shop.example.com/cdn/shop/files/shirt_large.jpg?v=1",
+            ]
+        );
+
+        // Descriptor-less placeholder `srcset` yields to explicit `data-srcset`, and uppercase
+        // descriptors (`800W`, `2X`) are parsed.
+        let lazy = extract_candidates(
+            r#"<img srcset="https://example.com/placeholder.jpg"
+                    data-srcset="https://example.com/real.jpg 800W">"#,
+        );
+        assert_eq!(lazy[0].url, "https://example.com/real.jpg");
+        assert_eq!(
+            best_srcset_candidate("a.jpg 1X, b.jpg 2X").as_deref(),
+            Some("b.jpg")
+        );
     }
 }

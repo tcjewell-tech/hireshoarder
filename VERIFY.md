@@ -190,6 +190,74 @@ Upgraded `scrape.rs`, `images.rs`, and `lib.rs` to prefer full-resolution origin
 - `npm run tauri build -- --bundles nsis`: exit 0, produced `HiResHoard_0.1.0_x64-setup.exe` (3.20 MiB).
 - Ran the NSIS installer silently over the installed copy: exit 0, updated `hireshoard.exe` to the newly built release binary (10,413,568 bytes).
 
+## Codebase review hardening (2026-12-21)
+
+Hardened URL upgrading, cache generation safety, direct-image scanning, network/CSP boundaries, Windows Recycle Bin checks, AVIF animation detection, and frontend budget/save-race handling. No new dependencies.
+
+### [verified] checks
+
+| Command | Where | Result |
+|---|---|---|
+| `npm run lint` | repo root | exit 0 |
+| `npm test` | repo root | exit 0. 3 test files, 32 tests passed |
+| `npm run build` | repo root | exit 0. 21 modules transformed |
+| `cargo fmt --check` | `src-tauri/` | exit 0 |
+| `cargo clippy -- -D warnings` | `src-tauri/` | exit 0 |
+| `cargo clippy --all-targets -- -D warnings` | `src-tauri/` | exit 0 |
+| `cargo test` | `src-tauri/` | exit 0. 50 passed, 2 ignored |
+
+### [verified] behaviour
+
+- Unit tests cover colliding Shopify named-size variants staying distinct, 2-digit print sizes and unbounded numeric query params left untouched, Cloudflare double-slash relative paths, Cloudinary non-numeric folders, Imgix hex signatures, descriptor-less `srcset` placeholders and uppercase descriptors, atomic `ImageCache` `scan_id` enforcement and recycled-entry eviction, `net::all_private_addrs` rejecting mixed public+private DNS answers, `fetch_page` 100 MB image vs 10 MB page caps, direct-image prefetch reuse, fallback error preservation after primary soft-404 HTML, Windows `has_recycle_bin` via `GetVolumePathNameW`, AVIF `ftyp` `size == 0`/`1` and `minor_version` skipping, Windows `CON .foo` sanitization, and frontend memory-budget halting, `toggleType` vs `hideSmall`, and save-in-flight source locking.
+- Hygiene scan across all tracked text files: 0 secret/PII warnings; 0 raw hex/`px`/inline style violations outside `src/theme/tokens.css`.
+
+### [asserted]
+
+- Tauri CSP (`default-src 'self'; img-src 'self' blob:; style-src 'self'`) renders previews and blocks unintended external loads in the live WebView2 window (validated at build/compile time; not interactively launched).
+
+## Rename to HiResHoarder (2026-12-22)
+
+Renamed active references from `HiResHoard` / `hireshoard` to `HiResHoarder` / `hireshoarder` across the frontend UI and test, CSS token comment, npm manifests, Tauri config (`productName`, `identifier`, window `title`), Rust crate/lib names (`Cargo.toml`, `Cargo.lock`, `main.rs`), HTTP `User-Agent` (`net.rs`), test temp paths (`lib.rs`, `recycle.rs`), and active docs (`README.md`, `CLAUDE.md`, `DESIGN.md`, `DECISIONS.md`). Earlier dated sections above were left as historical records.
+
+### [verified] checks
+
+| Command | Where | Result |
+|---|---|---|
+| `npm run lint` | repo root | exit 0 |
+| `npm test` | repo root | exit 0. 3 test files, 29 tests passed |
+| `npm run build` | repo root | exit 0. 21 modules transformed |
+| `cargo fmt --check` | `src-tauri/` | exit 0 |
+| `cargo clippy --all-targets -- -D warnings` | `src-tauri/` | exit 0 |
+| `cargo test --locked` | `src-tauri/` | exit 0. 46 passed, 2 ignored |
+| `cargo test -- --ignored live_scan_download_convert_and_save --nocapture` | `src-tauri/` | exit 0. 1 passed (`found 91 image URLs`, downloaded and saved images) |
+| `git grep -inE "hireshoard([^e]\|e[^r]\|$)"` | repo root | 5 matches, all in historical sections of `VERIFY.md` (lines 30, 31, 72, 190, 191); zero active references |
+
+### [asserted]
+
+- The Recycle Bin ignored test (`moves_a_file_out_of_its_folder`) was not re-run because runtime Recycle Bin logic did not change.
+- Packaging and installing a renamed `HiResHoarder` NSIS installer was not run in this change.
+
+## Dragon app icon (2026-12-22)
+
+### [verified]
+
+- Lint, 29 frontend tests, frontend build, `cargo fmt --check`, clippy and 46 Rust tests (2 skipped by default) all pass.
+- `icon.ico` holds 16, 24, 32, 48, 64 and 256 px versions with transparent corners. The concept was viewed at 16 to 64 px on light and dark backgrounds and stays readable.
+- `npx tauri build --debug --no-bundle`: exit 0. The icon read back out of the built `hireshoard.exe` is the dragon.
+- `npm run tauri build -- --bundles nsis`: exit 0, 3.26 MiB installer. Installed silently over the old copy: exit 0. The installed exe matches the build except for the 3-byte bundle-type tag Tauri writes.
+- The picture Windows returns for the desktop shortcut is the dragon.
+
+### [verified] together with the rename
+
+- After merging the rename: lint, 29 frontend tests, frontend build, `cargo fmt --check`, clippy and 46 Rust tests (2 skipped by default) all pass.
+- `npm run tauri build -- --bundles nsis`: exit 0, `HiResHoarder_0.1.0_x64-setup.exe` (3.33 MiB). The setup file has the dragon icon (`installerIcon`).
+- The release exe was run on a hidden Windows desktop. The window title, page title and main heading all read "HiResHoarder", and the window's own icon is the dragon.
+- Silent install into a new folder: exit 0. It sits beside the old `HiResHoard` install, with its own desktop and Start menu shortcuts.
+
+### [asserted]
+
+- The taskbar button shows the same icon, because Windows takes it from the window or the exe. Not checked on screen.
+
 ## Contact-sheet look (2026-12-22)
 
 Restyled the whole window (ADR-018). No new dependencies.
@@ -209,6 +277,12 @@ Restyled the whole window (ADR-018). No new dependencies.
 
 - Looked at screenshots from headless Edge with a fake backend and stock photos: empty screen, grid, list, one type picked, loading, scan error, nothing found, no output folder, and a save with originals moved. Light or dark varied by state; grid and empty screen in both. Sizes: 1100 x 728, 1920 x 1040, and the 560 x 480 minimum. No sideways scroll.
 - The production build shows the same grid as the dev server.
+
+### [verified] together with the hardening, the rename and the dragon icon
+
+- After merging all three: lint, 33 frontend tests, frontend build (23 modules), `cargo fmt --check`, clippy and 50 Rust tests (2 skipped by default) all pass.
+- The save locks from the hardening work in the new layout: the source switch and "Scan page" are disabled during a save.
+- The production build, served to headless Edge with the CSP from `tauri.conf.json`, shows previews, the pencil line and the film strip. No CSP errors in the console.
 
 ### [asserted]
 

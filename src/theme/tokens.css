@@ -1,4 +1,4 @@
-/* HiResHoard design tokens. The only file allowed to contain raw colors or pixel values.
+/* HiResHoarder design tokens. The only file allowed to contain raw colors or pixel values.
    Contract: DESIGN.md. Everything else uses var(--...) from here. */
 
 :root {

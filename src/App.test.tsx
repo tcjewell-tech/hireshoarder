@@ -82,7 +82,7 @@ beforeEach(() => {
 test("starts with no output folder and no images", () => {
   render(<App />);
 
-  expect(screen.getByRole("heading", { level: 1, name: "HiResHoard" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { level: 1, name: "HiResHoarder" })).toBeInTheDocument();
   expect(screen.getByText("No folder chosen yet")).toBeInTheDocument();
   expect(screen.queryByRole("region", { name: "Images" })).not.toBeInTheDocument();
 });
@@ -466,4 +466,68 @@ test("unmounting revokes preview blob URLs", async () => {
 
   unmount();
   expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:preview");
+});
+
+test("memory budget error stops loading remaining images and shows the message", async () => {
+  const urls = [BIG.url, ...Array.from({ length: 12 }, (_, i) => `https://example.com/over-${i}.jpg`)];
+  const loadedUrls: string[] = [];
+  backend({
+    scan_page: () => urls,
+    load_image: ({ url }: Record<string, unknown>) => {
+      loadedUrls.push(String(url));
+      if (url === BIG.url) return packLoadedImage(BIG);
+      throw "Memory limit reached. Save what you need, then scan again.";
+    },
+  });
+  render(<App />);
+  scan();
+
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Memory limit reached. Save what you need, then scan again.",
+  );
+  // Already-loaded image stays selectable and type filters re-enable instead of staying stuck loading.
+  expect(await screen.findByText("Found 1 image.")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "JPG 1" })).toBeEnabled();
+  // Pool stops dispatching once the budget error arrives instead of hammering all remaining URLs.
+  expect(loadedUrls.length).toBeLessThan(urls.length);
+});
+
+test("picking a type does not secretly select hidden small images", async () => {
+  backend(scanAnswers([BIG, MEDIUM, ICON]));
+  render(<App />);
+  scan();
+  await screen.findByText("Found 3 images.");
+
+  fireEvent.click(screen.getByRole("button", { name: "PNG 1" }));
+  expect(screen.getByRole("button", { name: "Save 1 image" })).toBeInTheDocument();
+
+  // Unticking "Hide small images" reveals the small PNG unchecked rather than pre-selected.
+  fireEvent.click(screen.getByRole("checkbox", { name: "Hide small images" }));
+  expect(screen.getByRole("checkbox", { name: /medium\.png/ })).toBeChecked();
+  expect(screen.getByRole("checkbox", { name: /icon\.png/ })).not.toBeChecked();
+});
+
+test("source switching and scanning are disabled while saving", async () => {
+  localStorage.setItem("outputFolder", "Hoard");
+  let resolveSave: ((outcomes: unknown[]) => void) | null = null;
+  backend({
+    ...scanAnswers([BIG]),
+    save_images: () =>
+      new Promise((resolve) => {
+        resolveSave = resolve;
+      }),
+  });
+  render(<App />);
+  scan();
+  await screen.findByText("Found 1 image.");
+
+  fireEvent.click(screen.getByRole("checkbox", { name: /big\.jpg/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Save 1 image" }));
+
+  expect(screen.getByRole("button", { name: "Folder" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Scan page" })).toBeDisabled();
+
+  resolveSave!([{ url: BIG.url, path: "Hoard/big.jpg", error: null, recycled: false, kept: null }]);
+  expect(await screen.findByText("Saved 1 file.")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Folder" })).toBeEnabled();
 });

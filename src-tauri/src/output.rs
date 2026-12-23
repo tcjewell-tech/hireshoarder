@@ -29,7 +29,11 @@ pub fn sanitize_stem(raw: &str) -> String {
         .take(MAX_STEM_CHARS)
         .collect();
     let stem = cleaned.trim_matches(['.', ' ']);
-    let device = stem.split('.').next().unwrap_or_default();
+    let device = stem
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(' ');
     if stem.is_empty() {
         FALLBACK_STEM.to_string()
     } else if RESERVED_NAMES
@@ -89,6 +93,7 @@ mod tests {
         assert_eq!(sanitize_stem(""), "image");
         assert_eq!(sanitize_stem(" .. "), "image");
         assert_eq!(sanitize_stem("con"), "image_con");
+        assert_eq!(sanitize_stem("CON .foo"), "image_CON .foo");
         assert_eq!(sanitize_stem("NUL.backup"), "image_NUL.backup");
         assert_eq!(sanitize_stem("console"), "console");
         assert_eq!(sanitize_stem("COM¹"), "image_COM¹");

@@ -35,6 +35,9 @@ pub fn is_image_extension(ext: &str) -> bool {
 pub const THUMBNAIL_SIZE: u32 = 480;
 /// Most downloaded bytes kept in memory for one scan. A hostile page cannot push past this.
 pub const CACHE_BUDGET_BYTES: usize = 1024 * 1024 * 1024;
+pub const STALE_SCAN_ERROR: &str = "This image is not part of the current scan.";
+pub const BUDGET_EXCEEDED_ERROR: &str =
+    "Memory limit reached. Save what you need, then scan again.";
 /// Largest AVIF frame that will be decoded, in pixels. At the widest pixel type (16-bit RGBA,
 /// 8 bytes) that is 400 MB, in line with the 512 MB limit the `image` crate applies to other formats.
 const MAX_AVIF_PIXELS: u32 = 50_000_000;
@@ -95,18 +98,21 @@ pub enum Source {
 }
 
 struct CacheState {
+    scan_id: u64,
     images: HashMap<String, Arc<LoadedImage>>,
     used: usize,
     budget: usize,
     /// The image URLs (or file paths) the current scan returned, mapped to fallback URLs.
     /// Nothing else may be loaded.
     scan_urls: HashMap<String, Vec<String>>,
+    /// Direct-image bytes already fetched during `scan_page` so `load_image` does not download twice.
+    prefetched: Option<(String, Vec<u8>)>,
     source: Source,
 }
 
 // shortcut: downloaded originals stay in memory (up to CACHE_BUDGET_BYTES) until the next scan,
 // move to temp files if pages with hundreds of large images become common.
-// Originals from a folder on this PC are not kept: only their previews count against the budget.
+// Originals from a folder on this PC are not kept, and previews live only in the UI (ADR-015).
 pub struct ImageCache(Mutex<CacheState>);
 
 impl Default for ImageCache {
@@ -118,10 +124,12 @@ impl Default for ImageCache {
 impl ImageCache {
     pub fn with_budget(budget: usize) -> Self {
         Self(Mutex::new(CacheState {
+            scan_id: 0,
             images: HashMap::new(),
             used: 0,
             budget,
             scan_urls: HashMap::new(),
+            prefetched: None,
             source: Source::Web {
                 allow_private: false,
             },
@@ -136,21 +144,50 @@ impl ImageCache {
     }
 
     /// Drops the previous scan's images and records what the new scan found and where it came from.
-    pub fn start_scan(&self, source: Source, urls: &[String]) {
-        self.start_scan_candidates(source, urls.iter().map(|url| (url.clone(), Vec::new())));
+    pub fn start_scan(&self, source: Source, urls: &[String]) -> u64 {
+        self.start_scan_candidates(source, urls.iter().map(|url| (url.clone(), Vec::new())))
     }
 
     /// Drops the previous scan's images and records each primary URL with its fallback chain.
+    /// Returns the new scan generation ID.
     pub fn start_scan_candidates(
         &self,
         source: Source,
         entries: impl IntoIterator<Item = (String, Vec<String>)>,
-    ) {
+    ) -> u64 {
         let mut state = self.lock();
+        state.scan_id = state.scan_id.wrapping_add(1);
         state.images.clear();
         state.used = 0;
         state.scan_urls = entries.into_iter().collect();
+        state.prefetched = None;
         state.source = source;
+        state.scan_id
+    }
+
+    /// Stores already-downloaded bytes for a direct image URL in the given scan generation.
+    pub fn set_prefetched(&self, scan_id: u64, url: String, bytes: Vec<u8>) {
+        let mut state = self.lock();
+        if state.scan_id == scan_id {
+            state.prefetched = Some((url, bytes));
+        }
+    }
+
+    /// Takes prefetched bytes if they belong to the current scan and match `url`.
+    pub fn take_prefetched(&self, scan_id: u64, url: &str) -> Option<Vec<u8>> {
+        let mut state = self.lock();
+        if state.scan_id != scan_id {
+            return None;
+        }
+        if state
+            .prefetched
+            .as_ref()
+            .is_some_and(|(stored, _)| stored == url)
+        {
+            state.prefetched.take().map(|(_, bytes)| bytes)
+        } else {
+            None
+        }
     }
 
     /// `None` if `url` is not part of the current scan (a leftover request from an earlier scan,
@@ -160,13 +197,18 @@ impl ImageCache {
         state.scan_urls.contains_key(url).then_some(state.source)
     }
 
-    /// Returns the scan source and fallback URLs for `url`, or `None` if it is not in the current scan.
-    pub fn scan_candidates(&self, url: &str) -> Option<(Source, Vec<String>)> {
+    /// True if `scan_id` is still the active scan generation.
+    pub fn is_current_scan(&self, scan_id: u64) -> bool {
+        self.lock().scan_id == scan_id
+    }
+
+    /// Returns `(scan_id, source, fallbacks)` for `url`, or `None` if not in the current scan.
+    pub fn scan_candidates(&self, url: &str) -> Option<(u64, Source, Vec<String>)> {
         let state = self.lock();
         state
             .scan_urls
             .get(url)
-            .map(|fallbacks| (state.source, fallbacks.clone()))
+            .map(|fallbacks| (state.scan_id, state.source, fallbacks.clone()))
     }
 
     pub fn get(&self, url: &str) -> Option<Arc<LoadedImage>> {
@@ -180,19 +222,52 @@ impl ImageCache {
             .collect()
     }
 
-    pub fn insert(&self, image: LoadedImage) -> Result<(), String> {
+    /// Removes an entry (e.g. after its folder original was moved to the Recycle Bin).
+    pub fn remove(&self, url: &str) {
         let mut state = self.lock();
+        if let Some(old) = state.images.remove(url) {
+            state.used = state.used.saturating_sub(old.memory());
+        }
+        state.scan_urls.remove(url);
+    }
+
+    fn insert_locked(
+        state: &mut CacheState,
+        image: LoadedImage,
+    ) -> Result<Arc<LoadedImage>, String> {
         let replaced = state
             .images
             .get(&image.info.url)
             .map_or(0, |old| old.memory());
         let used = state.used - replaced + image.memory();
         if used > state.budget {
-            return Err("Memory limit reached. Save what you need, then scan again.".into());
+            return Err(BUDGET_EXCEEDED_ERROR.into());
         }
         state.used = used;
-        state.images.insert(image.info.url.clone(), Arc::new(image));
-        Ok(())
+        let stored = Arc::new(image);
+        state
+            .images
+            .insert(stored.info.url.clone(), Arc::clone(&stored));
+        Ok(stored)
+    }
+
+    /// Atomically verifies that `scan_id` is still active and permits `image.info.url`,
+    /// checks the memory budget, and stores the image.
+    pub fn insert_for_scan(
+        &self,
+        scan_id: u64,
+        image: LoadedImage,
+    ) -> Result<Arc<LoadedImage>, String> {
+        let mut state = self.lock();
+        if state.scan_id != scan_id || !state.scan_urls.contains_key(&image.info.url) {
+            return Err(STALE_SCAN_ERROR.into());
+        }
+        Self::insert_locked(&mut state, image)
+    }
+
+    pub fn insert(&self, image: LoadedImage) -> Result<(), String> {
+        let mut state = self.lock();
+        Self::insert_locked(&mut state, image).map(|_| ())
     }
 }
 
@@ -230,6 +305,9 @@ fn decode_avif(bytes: &[u8]) -> Result<DynamicImage, String> {
         (3, 1) => ImageBuffer::from_raw(width, height, raw).map(DynamicImage::ImageRgb8),
         (4, 1) => ImageBuffer::from_raw(width, height, raw).map(DynamicImage::ImageRgba8),
         (1, 2) => ImageBuffer::from_raw(width, height, to_u16(&raw)).map(DynamicImage::ImageLuma16),
+        (2, 2) => {
+            ImageBuffer::from_raw(width, height, to_u16(&raw)).map(DynamicImage::ImageLumaA16)
+        }
         (3, 2) => ImageBuffer::from_raw(width, height, to_u16(&raw)).map(DynamicImage::ImageRgb16),
         (4, 2) => ImageBuffer::from_raw(width, height, to_u16(&raw)).map(DynamicImage::ImageRgba16),
         _ => None,
@@ -284,11 +362,46 @@ pub fn is_animated(bytes: &[u8], format: ImageFormat) -> bool {
         ImageFormat::WebP => {
             bytes.get(12..16) == Some(b"VP8X") && bytes.get(20).is_some_and(|flags| flags & 2 != 0)
         }
-        // An AVIF sequence lists the brand "avis" in its first box, whose length comes first.
-        ImageFormat::Avif => bytes.first_chunk().is_some_and(|size| {
-            let end = bytes.len().min(u32::from_be_bytes(*size) as usize);
-            bytes[..end].chunks(4).skip(2).any(|brand| brand == b"avis")
-        }),
+        // An AVIF sequence lists the brand "avis" in its `ftyp` box (major or compatible brands).
+        ImageFormat::Avif => {
+            if bytes.get(4..8) != Some(b"ftyp") {
+                return false;
+            }
+            let Some(size_bytes) = bytes.first_chunk::<4>() else {
+                return false;
+            };
+            let (header_len, end) = match u32::from_be_bytes(*size_bytes) {
+                0 => (8usize, bytes.len()),
+                1 => {
+                    let Some(large) = bytes
+                        .get(8..16)
+                        .and_then(|s| <[u8; 8]>::try_from(s).ok())
+                        .map(u64::from_be_bytes)
+                    else {
+                        return false;
+                    };
+                    if large < 16 {
+                        return false;
+                    }
+                    let end = usize::try_from(large).map_or(bytes.len(), |n| bytes.len().min(n));
+                    (16usize, end)
+                }
+                n if n >= 8 => (8usize, bytes.len().min(n as usize)),
+                _ => return false,
+            };
+            let major = bytes.get(header_len..header_len + 4);
+            if major == Some(b"avis") {
+                return true;
+            }
+            // Skip `major_brand` (4 bytes) and `minor_version` (4 bytes) to check `compatible_brands`.
+            let compat_start = header_len + 8;
+            compat_start < end
+                && bytes[compat_start..end]
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .any(|brand| brand == b"avis")
+        }
         _ => false,
     }
 }
@@ -467,15 +580,7 @@ pub fn inspect_if_supported_as(
 pub fn inspect_file(path: &Path, bytes: Vec<u8>) -> Result<Inspected, String> {
     let format = image::guess_format(&bytes).map_err(|_| "Not an image.".to_string())?;
     let extension = extension_for(format).ok_or("Unsupported image format.")?;
-    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-    inspect_with_format(
-        path.to_string_lossy().into_owned(),
-        sanitize_stem(&stem),
-        format,
-        extension,
-        bytes,
-        Some(path.to_path_buf()),
-    )
+    inspect_file_with_format(path, format, extension, bytes)
 }
 
 /// Like `inspect_file`, but returns `Ok(None)` when `bytes` do not start like a supported image.
@@ -483,6 +588,15 @@ pub fn inspect_file_if_supported(path: &Path, bytes: Vec<u8>) -> Result<Option<I
     let Some((format, extension)) = detect_supported_format(&bytes) else {
         return Ok(None);
     };
+    inspect_file_with_format(path, format, extension, bytes).map(Some)
+}
+
+fn inspect_file_with_format(
+    path: &Path,
+    format: ImageFormat,
+    extension: &'static str,
+    bytes: Vec<u8>,
+) -> Result<Inspected, String> {
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     inspect_with_format(
         path.to_string_lossy().into_owned(),
@@ -492,7 +606,6 @@ pub fn inspect_file_if_supported(path: &Path, bytes: Vec<u8>) -> Result<Option<I
         bytes,
         Some(path.to_path_buf()),
     )
-    .map(Some)
 }
 
 /// What images are converted to when saved.
@@ -560,7 +673,9 @@ pub fn output_file(
     match convert_to {
         ConvertTo::Jpg => {
             let mut encoder = JpegEncoder::new_with_quality(&mut out, JPEG_QUALITY);
-            let _ = encoder.set_icc_profile(profile);
+            if !profile.is_empty() {
+                let _ = encoder.set_icc_profile(profile);
+            }
             encoder.encode_image(&*flatten_on_white(&decoded))
         }
         ConvertTo::Png => {
@@ -835,6 +950,14 @@ pub(crate) mod tests {
         assert!(!is_animated(SAMPLE_AVIF, ImageFormat::Avif));
         let sequence = b"\0\0\0\x18ftypavif\0\0\0\0avisavif";
         assert!(is_animated(sequence, ImageFormat::Avif));
+        // size == 0 (box to EOF) and size == 1 (64-bit largesize) both recognise `avis`.
+        let to_eof = b"\0\0\0\0ftypavif\0\0\0\0avis";
+        assert!(is_animated(to_eof, ImageFormat::Avif));
+        let large_box = b"\0\0\0\x01ftyp\0\0\0\0\0\0\0\x20avif\0\0\0\0avisavif";
+        assert!(is_animated(large_box, ImageFormat::Avif));
+        // `minor_version` bytes (12..16) are not mistaken for a brand.
+        let minor_only = b"\0\0\0\x14ftypavifavisavif";
+        assert!(!is_animated(minor_only, ImageFormat::Avif));
         assert!(!is_animated(b"", ImageFormat::Avif));
     }
 
@@ -979,12 +1102,13 @@ pub(crate) mod tests {
         };
         let primary = "https://example.com/orig.jpg".to_string();
         let fallback = "https://example.com/thumb_600.jpg".to_string();
-        cache.start_scan_candidates(source, [(primary.clone(), vec![fallback.clone()])]);
+        let scan_id =
+            cache.start_scan_candidates(source, [(primary.clone(), vec![fallback.clone()])]);
 
         assert_eq!(cache.scan_permits(&primary), Some(source));
         assert_eq!(
             cache.scan_candidates(&primary),
-            Some((source, vec![fallback.clone()]))
+            Some((scan_id, source, vec![fallback.clone()]))
         );
         assert_eq!(cache.scan_candidates(&fallback), None);
 
@@ -995,5 +1119,27 @@ pub(crate) mod tests {
         assert_eq!(inspected.image.info.url, primary);
         assert_eq!(inspected.image.info.file_stem, "thumb_600");
         assert_eq!(inspected.image.info.extension, "png");
+
+        // Starting a new scan (even with the same URL) rejects inserts from the old scan_id.
+        let next_scan = cache.start_scan_candidates(source, [(primary.clone(), vec![])]);
+        assert_ne!(scan_id, next_scan);
+        let stale = inspect_if_supported_as(&primary, &fallback, sample(8, 8, ImageFormat::Png))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            cache.insert_for_scan(scan_id, stale.image).err().as_deref(),
+            Some(STALE_SCAN_ERROR)
+        );
+        assert!(cache.get(&primary).is_none());
+
+        // Valid scan_id inserts and can be removed cleanly.
+        let fresh = inspect_if_supported_as(&primary, &fallback, sample(8, 8, ImageFormat::Png))
+            .unwrap()
+            .unwrap();
+        cache.insert_for_scan(next_scan, fresh.image).unwrap();
+        assert!(cache.get(&primary).is_some());
+        cache.remove(&primary);
+        assert!(cache.get(&primary).is_none());
+        assert_eq!(cache.scan_permits(&primary), None);
     }
 }

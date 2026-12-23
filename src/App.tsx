@@ -16,6 +16,7 @@ type Source = "web" | "folder";
 /** Images whose longest side is below this are treated as icons and thumbnails. */
 const SMALL_IMAGE_PX = 400;
 const PARALLEL_DOWNLOADS = 6;
+const BUDGET_PREFIX = "Memory limit reached.";
 const UTF8_DECODER = new TextDecoder();
 
 /** Unpacks the binary response from Rust `load_image` (see `encode_loaded_image` in images.rs). */
@@ -51,10 +52,15 @@ export function decodeLoadedImage(buffer: ArrayBuffer): { info: ImageInfo; previ
   };
 }
 
-async function runPool<T>(items: T[], limit: number, worker: (item: T) => Promise<void>) {
+async function runPool<T>(
+  items: T[],
+  limit: number,
+  shouldStop: () => boolean,
+  worker: (item: T) => Promise<void>,
+) {
   let next = 0;
   const lanes = Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (next < items.length) {
+    while (!shouldStop() && next < items.length) {
       await worker(items[next++]);
     }
   });
@@ -167,7 +173,7 @@ function App() {
   }
 
   function changeSource(next: Source) {
-    if (next === source) return;
+    if (next === source || saving) return;
     reset();
     setScanning(false);
     setSource(next);
@@ -176,34 +182,50 @@ function App() {
   async function scan(command: "scan_page" | "scan_folder", args: Record<string, string>) {
     const id = reset();
     const current = () => id === scanId.current;
+    let budgetHit = false;
     setScanning(true);
     try {
       const urls = await invoke<string[]>(command, args);
       if (!current()) return;
       setProgress({ total: urls.length, done: 0, failed: 0 });
-      await runPool(urls, PARALLEL_DOWNLOADS, async (url) => {
-        let failed = 0;
-        try {
-          // `url` is a web address or, for a folder, a file path. An empty response means it was
-          // not an image after all (often a web page): skipped, not an error.
-          const frame = await invoke<ArrayBuffer>("load_image", { url });
-          if (!current()) return;
-          const loaded = decodeLoadedImage(frame);
-          if (loaded) {
-            const thumb = URL.createObjectURL(loaded.preview);
-            const previous = thumbsRef.current.get(url);
-            if (previous) URL.revokeObjectURL(previous);
-            thumbsRef.current.set(url, thumb);
-            setImages((prev) => [...prev, loaded.info]);
-            setThumbs((prev) => ({ ...prev, [url]: thumb }));
+      await runPool(
+        urls,
+        PARALLEL_DOWNLOADS,
+        () => !current() || budgetHit,
+        async (url) => {
+          let failed = 0;
+          try {
+            // `url` is a web address or, for a folder, a file path. An empty response means it was
+            // not an image after all (often a web page): skipped, not an error.
+            const frame = await invoke<ArrayBuffer>("load_image", { url });
+            if (!current()) return;
+            const loaded = decodeLoadedImage(frame);
+            if (loaded) {
+              const thumb = URL.createObjectURL(loaded.preview);
+              const previous = thumbsRef.current.get(url);
+              if (previous) URL.revokeObjectURL(previous);
+              thumbsRef.current.set(url, thumb);
+              setImages((prev) => [...prev, loaded.info]);
+              setThumbs((prev) => ({ ...prev, [url]: thumb }));
+            }
+          } catch (err) {
+            const message = String(err);
+            if (message.startsWith(BUDGET_PREFIX)) {
+              budgetHit = true;
+              if (current()) setError(message);
+              return;
+            }
+            failed = 1;
           }
-        } catch {
-          failed = 1;
-        }
-        if (current()) {
-          setProgress((prev) => prev && { ...prev, done: prev.done + 1, failed: prev.failed + failed });
-        }
-      });
+          if (current()) {
+            setProgress((prev) => prev && { ...prev, done: prev.done + 1, failed: prev.failed + failed });
+          }
+        },
+      );
+      if (budgetHit && current()) {
+        // Finish the loading state so the already-loaded images can be filtered and saved (ADR-010).
+        setProgress((prev) => prev && { ...prev, total: prev.done });
+      }
     } catch (err) {
       if (current()) setError(String(err));
     } finally {
@@ -212,6 +234,7 @@ function App() {
   }
 
   async function save() {
+    const id = scanId.current;
     setSaveResult(null);
     setSaving(true);
     try {
@@ -221,6 +244,7 @@ function App() {
         convertTo,
         recycleOriginals: source === "folder" && recycleOriginals,
       });
+      if (id !== scanId.current) return;
       const saved = new Set<string>();
       const recycled = new Set<string>();
       let keptCount = 0;
@@ -271,7 +295,7 @@ function App() {
         failed: failedCount > 0,
       });
     } catch (err) {
-      setSaveResult({ text: String(err), failed: true });
+      if (id === scanId.current) setSaveResult({ text: String(err), failed: true });
     } finally {
       setSaving(false);
     }
@@ -285,7 +309,7 @@ function App() {
     });
   }, []);
 
-  /** Picking a type shows it and ticks all its images. Unpicking it unticks them. */
+  /** Picking a type shows it and ticks its shown images. Unpicking it unticks them. */
   const toggleType = useCallback(
     (type: string) => {
       const added = !pickedTypes.has(type);
@@ -299,13 +323,18 @@ function App() {
         const next = new Set(prev);
         for (const image of images) {
           if (image.extension !== type) continue;
-          if (added) next.add(image.url);
-          else next.delete(image.url);
+          if (added) {
+            if (!(hideSmall && Math.max(image.width, image.height) < SMALL_IMAGE_PX)) {
+              next.add(image.url);
+            }
+          } else {
+            next.delete(image.url);
+          }
         }
         return next;
       });
     },
-    [images, pickedTypes],
+    [hideSmall, images, pickedTypes],
   );
 
   const selectAll = useCallback(() => setSelected(new Set(visible.map((image) => image.url))), [visible]);
@@ -334,11 +363,12 @@ function App() {
     <main className="shell">
       <section className="source" aria-label="Source">
         <div className="row">
-          <h1>HiResHoard</h1>
+          <h1>HiResHoarder</h1>
           <Segmented
             label="Source"
             options={{ web: "Website", folder: "Folder" }}
             value={source}
+            disabled={saving}
             onChange={changeSource}
           />
           {web ? (
@@ -346,6 +376,7 @@ function App() {
               className="source-pick"
               onSubmit={(event) => {
                 event.preventDefault();
+                if (scanning || saving || !pageUrl.trim()) return;
                 scan("scan_page", { url: pageUrl });
               }}
             >
@@ -363,7 +394,7 @@ function App() {
               <button
                 type="submit"
                 className={`btn ${images.length ? "btn-secondary" : "btn-primary"}`}
-                disabled={scanning || !pageUrl.trim()}
+                disabled={scanning || saving || !pageUrl.trim()}
               >
                 {scanning ? "Scanning…" : "Scan page"}
               </button>
@@ -373,7 +404,7 @@ function App() {
               <button
                 type="button"
                 className={`btn ${images.length ? "btn-secondary" : "btn-primary"}`}
-                disabled={scanning}
+                disabled={scanning || saving}
                 onClick={() =>
                   pickFolder((picked) => {
                     setSourceFolder(picked);

@@ -1,4 +1,4 @@
-# HiResHoard visual contract (Tier 1 utility)
+# HiResHoarder visual contract (Tier 1 utility)
 
 A photographer's contact sheet: rows of whole images on neutral grey, with a yellow grease-pencil line around the ones you pick. The images are the content; the interface stays out of the way.
 
