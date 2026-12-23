@@ -314,6 +314,20 @@ Restyled the whole window (ADR-018). No new dependencies.
 - The installer is not signed, so Windows warns people who download it.
 - The installer itself was not run.
 
+## Installer built on GitHub (2026-12-23)
+
+`.github/workflows/installer.yml` runs `npm run release` on GitHub's machines, because SignPath signs only files built there.
+
+### [verified]
+
+- Pull request run: passed in 11 minutes, 3.38 MiB installer. The SHA-256 that GitHub shows equals the one of the downloaded file.
+- The exe unpacked from it holds no build-machine or user folder path. `LICENSE.txt` and `THIRD-PARTY-LICENSES.txt` (307 packages) are inside.
+- That exe was started on a hidden Windows desktop: right title and heading, no console messages.
+
+### [asserted]
+
+- A version tag and the "Run workflow" button start the same build (only the pull request trigger has run).
+
 ## Never tested
 
 - The CI workflow on a pull request (only the push trigger has run).
